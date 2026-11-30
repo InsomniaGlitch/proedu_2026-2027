@@ -54,7 +54,26 @@
 
         <section class="review-verdicts" aria-labelledby="verdicts-heading">
           <h2 id="verdicts-heading">Вердикты ИИ</h2>
-          <p>Автоматический анализ для этой работы пока не выполнен.</p>
+          {% if review_checklist %}
+            {% if review_summary %}
+              <p class="review-summary">{{ review_summary }}</p>
+            {% endif %}
+            <div class="verdict-list">
+              {% for criterion in review_checklist %}
+                <article class="verdict-card">
+                  <div class="verdict-copy">
+                    <h3>{{ criterion.title }}</h3>
+                    <p><strong>Фрагмент:</strong> {{ criterion.evidence or "Цитата не приведена" }}</p>
+                    <p><strong>Комментарий:</strong> {{ criterion.remark }}</p>
+                    <p><strong>Рекомендация:</strong> {{ criterion.recommendation }}</p>
+                  </div>
+                  <span class="verdict-status verdict-{{ criterion.verdict_class }}">{{ criterion.verdict }}</span>
+                </article>
+              {% endfor %}
+            </div>
+          {% else %}
+            <p>Автоматический анализ для этой работы пока не выполнен.</p>
+          {% endif %}
         </section>
       </div>
 

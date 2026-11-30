@@ -32,7 +32,6 @@ document.addEventListener("DOMContentLoaded", () => {
         return;
       }
 
-      message.textContent = "Работа загружена. Страница обновится через 5 секунд.";
       window.setTimeout(() => window.location.reload(), 5000);
     } catch (error) {
       console.error("submissions.js: ошибка загрузки:", error);

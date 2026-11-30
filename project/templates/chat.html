@@ -43,7 +43,7 @@
         <div id="chat-messages" class="chat-messages" role="log" aria-live="polite" aria-relevant="additions">
           {% if history %}
             {% for message in history %}
-            <div class="chat-message {{ message.sender }}-message">
+            <div class="chat-message {{ 'bot' if message.sender == 'ai' else message.sender }}-message">
               <p>{{ message.text }}</p>
             </div>
             {% endfor %}

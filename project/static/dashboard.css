@@ -486,6 +486,14 @@ body {
   font-size: 15px;
 }
 
+.verdict-copy {
+  min-width: 0;
+}
+
+.verdict-copy p + p {
+  margin-top: 8px;
+}
+
 .verdict-card p {
   color: var(--text-muted);
   font-size: 13px;
@@ -508,6 +516,17 @@ body {
 .verdict-revision {
   background: #fef3c7;
   color: #92400e;
+}
+
+.verdict-no {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.review-summary {
+  margin-bottom: 16px;
+  color: var(--text-muted);
+  line-height: 1.5;
 }
 
 .review-decision {
@@ -642,4 +661,71 @@ body {
   .stats-grid {
     grid-template-columns: 1fr;
   }
+}
+
+.bot-message > div > :first-child,
+.chat-message.bot-message div > :first-child {
+  margin-top: 0;
+}
+
+.bot-message > div > :last-child,
+.chat-message.bot-message div > :last-child {
+  margin-bottom: 0;
+}
+
+.bot-message h1,
+.bot-message h2,
+.bot-message h3,
+.bot-message h4,
+.bot-message h5,
+.bot-message h6 {
+  margin: 0.5em 0 0.35em;
+  line-height: 1.25;
+}
+
+.bot-message p {
+  margin: 0.35em 0;
+}
+
+.bot-message ul,
+.bot-message ol {
+  margin: 0.35em 0;
+  padding-left: 1.5em;
+}
+
+.bot-message blockquote {
+  margin: 0.5em 0;
+  padding-left: 12px;
+  border-left: 3px solid #94a3b8;
+  color: #475569;
+}
+
+.bot-message pre {
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 12px;
+  border-radius: 8px;
+  background: #1e293b;
+  color: #f8fafc;
+}
+
+.bot-message code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.92em;
+}
+
+.bot-message :not(pre) > code {
+  padding: 0.1em 0.3em;
+  border-radius: 4px;
+  background: #e2e8f0;
+}
+
+.bot-message a {
+  color: #2563eb;
+  text-decoration: underline;
+}
+
+.bot-message hr {
+  border: 0;
+  border-top: 1px solid #cbd5e1;
 }

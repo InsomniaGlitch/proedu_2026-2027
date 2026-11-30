@@ -426,6 +426,53 @@ def parse_submission_file(file_value: str):
         return {"filename": str(file_value), "content": ""}
     return {"filename": filename, "content": content}
 
+REVIEW_BLOCK_TITLES = {
+    "problem_goal_constraints": "Проблема, цель и ограничения",
+    "data": "Исходные данные",
+    "systems_approach": "Системный подход",
+    "justification_feasibility": "Обоснованность и реалистичность",
+    "structure_logic": "Структура и логика",
+    "indicators_risks": "Показатели, риски и реализация",
+}
+
+
+def parse_reviewer_checklist(value):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return []
+
+    if not isinstance(value, dict):
+        return []
+    result = value.get("result")
+    if not isinstance(result, dict):
+        return []
+
+    checklist = result.get("checklist_results")
+    if not isinstance(checklist, list):
+        return []
+
+    verdict_classes = {"есть": "ok", "частично": "revision", "нет": "no"}
+    parsed = []
+    for item in checklist:
+        if not isinstance(item, dict):
+            continue
+        block_id = item.get("block_id")
+        verdict = item.get("verdict")
+        if block_id not in REVIEW_BLOCK_TITLES or verdict not in verdict_classes:
+            continue
+        parsed.append(
+            {
+                "title": REVIEW_BLOCK_TITLES[block_id],
+                "verdict": verdict,
+                "verdict_class": verdict_classes[verdict],
+                "evidence": item.get("evidence", ""),
+                "remark": item.get("remark", ""),
+                "recommendation": item.get("recommendation", ""),
+            }
+        )
+    return parsed
 
 @app.get("/dashboard", response_class=HTMLResponse)
 def student_dashboard(request: Request):
@@ -611,7 +658,7 @@ def teacher_dashboard(request: Request):
             cur.execute(
                 """
                 SELECT
-                    COUNT(*) FILTER (WHERE status = 'На проверке'),
+                    COUNT(*) FILTER (WHERE status IN ('На проверке', 'on_check')),
                     COUNT(*) FILTER (WHERE status = 'На доработке'),
                     COUNT(*) FILTER (WHERE status = 'Проверено')
                 FROM submissions
@@ -810,11 +857,15 @@ def teacher_queue_page(request: Request):
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT s.id, u.username, s.created_at, s.status
+                SELECT s.id, u.username, s.created_at,
+                       CASE
+                           WHEN s.status = 'on_check' THEN 'На проверке'
+                           ELSE s.status
+                       END
                 FROM submissions AS s
                 JOIN users AS u ON u.id = s.student_id
                 WHERE u.role = 'student'
-                  AND s.status = 'На проверке'
+                  AND s.status IN ('На проверке', 'on_check')
                 ORDER BY s.created_at
                 """
             )
@@ -857,6 +908,20 @@ def teacher_review_page(work_id: int, request: Request):
                 (work_id,),
             )
             row = cur.fetchone()
+            cur.execute(
+                """
+                SELECT r.checklist_results, f.text
+                                FROM review_runs AS rr
+                                JOIN reviews AS r ON r.run_uuid = rr.uuid
+                JOIN feedbacks AS f ON f.id = r.feedback_id
+                                WHERE rr.submission_id = %s
+                                    AND rr.run_status = 'completed'
+                                ORDER BY r.id DESC
+                LIMIT 1
+                """,
+                (work_id,),
+            )
+            review_row = cur.fetchone()
     finally:
         conn.close()
     if row is None:
@@ -864,6 +929,8 @@ def teacher_review_page(work_id: int, request: Request):
 
     student, file_value, status = row
     submission_file = parse_submission_file(file_value)
+    review_checklist = parse_reviewer_checklist(review_row[0]) if review_row else []
+    review_summary = review_row[1] if review_row else None
     return templates.TemplateResponse(
         request,
         "teacher_review.html",
@@ -873,6 +940,8 @@ def teacher_review_page(work_id: int, request: Request):
             "student": student,
             "submission": submission_file,
             "status": status,
+            "review_checklist": review_checklist,
+            "review_summary": review_summary,
         },
     )
 
@@ -1119,6 +1188,7 @@ async def create_submission(request: Request, file: UploadFile = File(...)):
     )
 
     if reviewer_result.get("processing_status") == "error":
+        submission_id = reviewer_result.get("submission_id")
         return JSONResponse(
             status_code=502,
             content={
