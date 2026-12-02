@@ -133,42 +133,123 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  const utils = window.ChatUtils;
+  const FOLLOW_UP_TEXT = "Расскажи подробнее";
+
+  // Ответ Tutor: основной текст + (при необходимости) «Показать полностью» и чипы источников.
+  function buildBotContent(bubble, text) {
+    const { body, sources } = utils.parseAnswer(text);
+    const content = document.createElement("div");
+    content.className = "bot-content";
+    renderMarkdown(content, body || text);
+    bubble.append(content);
+
+    if (utils.shouldCollapse(body)) {
+      content.classList.add("is-collapsed");
+      const seconds = utils.readingSeconds(body);
+      const collapsedLabel = `Показать полностью · ≈ ${seconds} сек`;
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "chat-toggle";
+      toggle.textContent = collapsedLabel;
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.addEventListener("click", () => {
+        const collapsed = content.classList.toggle("is-collapsed");
+        toggle.textContent = collapsed ? collapsedLabel : "Свернуть";
+        toggle.setAttribute("aria-expanded", String(!collapsed));
+      });
+      bubble.append(toggle);
+    }
+
+    if (sources.length) {
+      const footer = document.createElement("div");
+      footer.className = "chat-sources";
+      const label = document.createElement("span");
+      label.className = "chat-sources-label";
+      label.textContent = "Источники";
+      footer.append(label);
+      sources.forEach((source) => {
+        const chip = document.createElement("span");
+        chip.className = "chat-source-chip";
+        chip.textContent = source;
+        footer.append(chip);
+      });
+      bubble.append(footer);
+    }
+  }
+
   function addMessage(text, sender) {
     const bubble = document.createElement("div");
     bubble.className = `chat-message ${sender}-message`;
-    const content = document.createElement("div");
 
     if (sender === "bot") {
-      renderMarkdown(content, text);
+      buildBotContent(bubble, text);
     } else {
+      const content = document.createElement("div");
       const paragraph = document.createElement("p");
       paragraph.textContent = text;
       content.append(paragraph);
+      bubble.append(content);
     }
 
-    bubble.append(content);
     messages.append(bubble);
     messages.scrollTop = messages.scrollHeight;
   }
 
-  document.querySelectorAll(".bot-message p").forEach((paragraph) => {
-    const content = document.createElement("div");
-    renderMarkdown(content, paragraph.textContent);
-    paragraph.replaceWith(content);
-  });
-
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const message = input.value.trim();
-    if (!message) {
-      input.focus();
+  // Быстрый запрос «Подробнее» — только под последним ответом Tutor.
+  function refreshFollowUp() {
+    messages.querySelectorAll(".chat-followups").forEach((node) => node.remove());
+    const last = messages.lastElementChild;
+    if (!last || !last.classList.contains("bot-message") || last.classList.contains("greeting")) {
       return;
     }
+    const row = document.createElement("div");
+    row.className = "chat-followups";
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "chat-chip";
+    chip.textContent = "Подробнее";
+    chip.title = "Попросить Tutor раскрыть ответ подробнее";
+    chip.addEventListener("click", () => sendMessage(FOLLOW_UP_TEXT));
+    row.append(chip);
+    messages.append(row);
+    messages.scrollTop = messages.scrollHeight;
+  }
 
+  function showTyping() {
+    const bubble = document.createElement("div");
+    bubble.className = "chat-message bot-message chat-typing";
+    bubble.setAttribute("aria-label", "Tutor печатает");
+    bubble.innerHTML = "<span></span><span></span><span></span>";
+    messages.append(bubble);
+    messages.scrollTop = messages.scrollHeight;
+    return bubble;
+  }
+
+  // Ответы из истории, загруженные сервером, оформляем так же, как новые.
+  document.querySelectorAll(".bot-message").forEach((bubble) => {
+    const paragraph = bubble.querySelector("p");
+    if (!paragraph) return;
+    const text = paragraph.textContent;
+    bubble.replaceChildren();
+    if (bubble.classList.contains("greeting")) {
+      const content = document.createElement("div");
+      renderMarkdown(content, text);
+      bubble.append(content);
+    } else {
+      buildBotContent(bubble, text);
+    }
+  });
+  refreshFollowUp();
+  messages.scrollTop = messages.scrollHeight;
+
+  async function sendMessage(message) {
     status.textContent = "";
+    status.classList.remove("error");
+    messages.querySelectorAll(".chat-followups").forEach((node) => node.remove());
     addMessage(message, "user");
-    input.value = "";
     submitButton.disabled = true;
+    const typing = showTyping();
 
     try {
       const response = await fetch("/api/chat", {
@@ -182,14 +263,28 @@ document.addEventListener("DOMContentLoaded", () => {
         throw new Error(data.message || data.detail || "Не удалось получить ответ от чата.");
       }
 
+      typing.remove();
       addMessage(data.response, "bot");
     } catch (error) {
       console.error("chat.js: ошибка чата:", error);
+      typing.remove();
       status.textContent = error.message || "Не удалось связаться с сервером.";
       status.classList.add("error");
     } finally {
       submitButton.disabled = false;
+      refreshFollowUp();
       input.focus();
     }
+  }
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const message = input.value.trim();
+    if (!message) {
+      input.focus();
+      return;
+    }
+    input.value = "";
+    sendMessage(message);
   });
 });

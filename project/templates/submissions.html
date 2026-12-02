@@ -60,7 +60,42 @@
                 <td>{{ submission.date }}</td>
                 <td>{{ submission.filename }}</td>
                 <td>{{ submission.status }}</td>
-                <td>{{ submission.feedback or "—" }}</td>
+                <td class="feedback-cell">
+                  {% set view = submission.feedback_view %}
+                  {% if not view %}
+                    —
+                  {% elif view.kind == "reviewer" %}
+                    <div class="fb-summary">
+                      <span class="fb-label">ИИ-проверка</span>
+                      <span class="fb-chip fb-chip-ok" title="Раскрыто полностью">✓ {{ view.counts.ok }}</span>
+                      <span class="fb-chip fb-chip-revision" title="Раскрыто частично">◐ {{ view.counts.revision }}</span>
+                      <span class="fb-chip fb-chip-no" title="Не раскрыто">✕ {{ view.counts.no }}</span>
+                    </div>
+                    {% if view.intro %}<p class="fb-intro">{{ view.intro }}</p>{% endif %}
+                    <details class="fb-details">
+                      <summary>Показать разбор по блокам</summary>
+                      <ul class="fb-sections">
+                        {% for section in view.sections %}
+                          <li class="fb-section fb-section-{{ section.verdict_class }}">
+                            <div class="fb-section-head">
+                              <span class="fb-section-title">{{ section.title }}</span>
+                              <span class="verdict-status verdict-{{ section.verdict_class }}">{{ section.verdict }}</span>
+                            </div>
+                            {% if section.remark %}<p>{{ section.remark }}</p>{% endif %}
+                            {% if section.recommendation %}
+                              <p class="fb-recommendation"><b>Что улучшить:</b> {{ section.recommendation }}</p>
+                            {% endif %}
+                          </li>
+                        {% endfor %}
+                      </ul>
+                    </details>
+                  {% elif view.kind == "teacher" %}
+                    <span class="verdict-status verdict-{{ view.decision_class if view.decision_class != 'none' else 'ok' }}">{{ view.decision }}</span>
+                    {% if view.comment %}<p class="fb-teacher-comment">{{ view.comment }}</p>{% endif %}
+                  {% else %}
+                    <p class="fb-teacher-comment">{{ view.text }}</p>
+                  {% endif %}
+                </td>
               </tr>
               {% endfor %}
             </tbody>
