@@ -48,7 +48,7 @@
             </div>
             {% endfor %}
           {% else %}
-            <div class="chat-message bot-message">
+            <div class="chat-message bot-message greeting">
               <p>Здравствуйте! Я ваш ИИ-помощник по курсу «Устойчивое развитие». Могу объяснить сложные термины, помочь с планом кейса или подсказать, где искать информацию. Чем я могу вам помочь?</p>
             </div>
           {% endif %}
@@ -68,6 +68,7 @@
       fetch("/api/logout").then(() => window.location.href = "/login");
     }
   </script>
+  <script src="/static/chat_utils.js"></script>
   <script src="/static/chat.js"></script>
 </body>
 </html>

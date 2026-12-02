@@ -174,18 +174,17 @@ class SourcesFormatter(Component):
                 seen_documents.add(document_id)
                 document_ids.append(document_id)
 
-        sources = "\n".join(
-            f"- {format_document(document_id)}"
+        # One compact line instead of a bullet list: shorter answer, and the
+        # site renders it as a row of chips (see project/static/chat_utils.js).
+        sources = ", ".join(
+            format_document(document_id)
             for document_id in document_ids
         )
 
-        result = f"{clean_answer}\n\nИсточники:\n{sources}"
+        result = f"{clean_answer}\n\nИсточники: {sources}"
 
         if invalid_found:
-            result += (
-                "\n\nНекоторые указанные моделью ссылки "
-                "не удалось проверить."
-            )
+            result += "\n\nЧасть источников проверить не удалось."
             self.status = "PARTIALLY_VALID_SOURCES"
         else:
             self.status = "VALID_SOURCE_IDS"

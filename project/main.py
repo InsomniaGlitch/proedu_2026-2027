@@ -2,6 +2,7 @@ import hashlib
 import html
 import json
 import os
+import re
 import secrets
 import shutil
 import tempfile
@@ -436,6 +437,9 @@ REVIEW_BLOCK_TITLES = {
 }
 
 
+REVIEW_VERDICT_CLASSES = {"есть": "ok", "частично": "revision", "нет": "no"}
+
+
 def parse_reviewer_checklist(value):
     if isinstance(value, str):
         try:
@@ -453,26 +457,168 @@ def parse_reviewer_checklist(value):
     if not isinstance(checklist, list):
         return []
 
-    verdict_classes = {"есть": "ok", "частично": "revision", "нет": "no"}
     parsed = []
     for item in checklist:
         if not isinstance(item, dict):
             continue
         block_id = item.get("block_id")
         verdict = item.get("verdict")
-        if block_id not in REVIEW_BLOCK_TITLES or verdict not in verdict_classes:
+        if block_id not in REVIEW_BLOCK_TITLES or verdict not in REVIEW_VERDICT_CLASSES:
             continue
         parsed.append(
             {
+                "block_id": block_id,
                 "title": REVIEW_BLOCK_TITLES[block_id],
                 "verdict": verdict,
-                "verdict_class": verdict_classes[verdict],
-                "evidence": item.get("evidence", ""),
-                "remark": item.get("remark", ""),
-                "recommendation": item.get("recommendation", ""),
+                "verdict_class": REVIEW_VERDICT_CLASSES[verdict],
+                "needs_attention": verdict != "есть",
+                "evidence": _clean_text(item.get("evidence")),
+                "remark": _clean_text(item.get("remark")),
+                "recommendation": _clean_text(item.get("recommendation")),
             }
         )
     return parsed
+
+
+def _clean_text(value) -> str:
+    """Return a stripped string; anything that is not a string becomes ''."""
+    return value.strip() if isinstance(value, str) else ""
+
+
+REVIEW_INTRO_DEFAULT = (
+    "Предварительная проверка Reviewer. Решение принимает преподаватель."
+)
+
+
+def summarize_review(checklist: list, feedback_text=None) -> dict:
+    """Build the numbers shown in the summary card of the review page.
+
+    ``checklist`` is the output of ``parse_reviewer_checklist``. A block counts
+    as 1 point for «есть», 0.5 for «частично» and 0 for «нет».
+    """
+    total = len(checklist)
+    counts = {"ok": 0, "revision": 0, "no": 0}
+    for item in checklist:
+        counts[item["verdict_class"]] += 1
+
+    attention = [item for item in checklist if item["needs_attention"]]
+    points = counts["ok"] + counts["revision"] * 0.5
+    percent = round(points / total * 100) if total else 0
+
+    if not total:
+        level = "none"
+    elif not attention:
+        level = "ok"
+    elif counts["no"] * 2 >= total:
+        level = "no"
+    else:
+        level = "revision"
+
+    headlines = {
+        "none": "Данных проверки нет",
+        "ok": "Все блоки раскрыты",
+        "revision": "Есть что доработать",
+        "no": "Много недостающих блоков",
+    }
+
+    intro = REVIEW_INTRO_DEFAULT
+    if isinstance(feedback_text, str):
+        first_paragraph = feedback_text.strip().split("\n\n", 1)[0].strip()
+        starts_with_block = any(
+            first_paragraph.startswith(f"{title}:")
+            for title in REVIEW_BLOCK_TITLES.values()
+        )
+        if first_paragraph and not starts_with_block:
+            intro = first_paragraph
+
+    return {
+        "total": total,
+        "counts": counts,
+        "percent": percent,
+        "level": level,
+        "headline": headlines[level],
+        "ok_text": f"{counts['ok']} из {total} блоков раскрыты полностью" if total else "",
+        "attention_count": len(attention),
+        "attention": [
+            {"index": index, "title": item["title"], "verdict_class": item["verdict_class"]}
+            for index, item in enumerate(checklist, start=1)
+            if item["needs_attention"]
+        ],
+        "intro": intro,
+    }
+
+
+_FEEDBACK_HEADER_RE = re.compile(
+    r"(?m)^(" + "|".join(re.escape(t) for t in REVIEW_BLOCK_TITLES.values()) + r"):\s*"
+    r"(есть|частично|нет)\s*$"
+)
+_FEEDBACK_RECOMMENDATION_RE = re.compile(r"(?m)^Рекомендация:\s*")
+_TEACHER_FEEDBACK_RE = re.compile(
+    r"^Решение:\s*(?P<decision>[^\n]+)"
+    r"(?:\n\s*\nКомментарий преподавателя:\s*\n(?P<comment>.*))?$",
+    re.DOTALL,
+)
+
+
+def parse_feedback_text(text) -> dict | None:
+    """Turn the raw text of ``feedbacks.text`` into a structure for templates.
+
+    Three kinds of feedback are stored in the same column:
+
+    * ``reviewer`` – the long text produced by the Reviewer flow;
+    * ``teacher`` – «Решение: …» with an optional teacher comment;
+    * ``plain`` – anything else (shown as is, line breaks preserved).
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+    text = text.replace("\r\n", "\n").strip()
+
+    headers = list(_FEEDBACK_HEADER_RE.finditer(text))
+    if headers:
+        sections = []
+        for position, header in enumerate(headers):
+            end = headers[position + 1].start() if position + 1 < len(headers) else len(text)
+            body = text[header.end():end].strip()
+            split = _FEEDBACK_RECOMMENDATION_RE.search(body)
+            if split:
+                remark = body[: split.start()].strip()
+                recommendation = body[split.end():].strip()
+            else:
+                remark, recommendation = body, ""
+            verdict = header.group(2)
+            sections.append(
+                {
+                    "title": header.group(1),
+                    "verdict": verdict,
+                    "verdict_class": REVIEW_VERDICT_CLASSES[verdict],
+                    "needs_attention": verdict != "есть",
+                    "remark": remark,
+                    "recommendation": recommendation,
+                }
+            )
+        counts = {"ok": 0, "revision": 0, "no": 0}
+        for section in sections:
+            counts[section["verdict_class"]] += 1
+        return {
+            "kind": "reviewer",
+            "intro": text[: headers[0].start()].strip(),
+            "sections": sections,
+            "counts": counts,
+            "total": len(sections),
+        }
+
+    teacher = _TEACHER_FEEDBACK_RE.match(text)
+    if teacher:
+        decision = teacher.group("decision").strip()
+        return {
+            "kind": "teacher",
+            "decision": decision,
+            "decision_class": {"Допустить": "ok", "На доработку": "revision"}.get(decision, "none"),
+            "comment": (teacher.group("comment") or "").strip(),
+        }
+
+    return {"kind": "plain", "text": text}
+
 
 @app.get("/dashboard", response_class=HTMLResponse)
 def student_dashboard(request: Request):
@@ -498,7 +644,10 @@ def submissions_page(request: Request):
         "submissions.html",
         {
             "username": session["username"],
-            "submissions": get_student_submissions(session["user_id"]),
+            "submissions": [
+                {**submission, "feedback_view": parse_feedback_text(submission["feedback"])}
+                for submission in get_student_submissions(session["user_id"])
+            ],
         },
     )
 
@@ -931,6 +1080,7 @@ def teacher_review_page(work_id: int, request: Request):
     submission_file = parse_submission_file(file_value)
     review_checklist = parse_reviewer_checklist(review_row[0]) if review_row else []
     review_summary = review_row[1] if review_row else None
+    review_stats = summarize_review(review_checklist, review_summary) if review_checklist else None
     return templates.TemplateResponse(
         request,
         "teacher_review.html",
@@ -942,6 +1092,7 @@ def teacher_review_page(work_id: int, request: Request):
             "status": status,
             "review_checklist": review_checklist,
             "review_summary": review_summary,
+            "review_stats": review_stats,
         },
     )
 

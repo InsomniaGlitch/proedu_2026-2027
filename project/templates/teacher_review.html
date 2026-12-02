@@ -40,45 +40,122 @@
       </header>
 
       <div class="review-workspace">
-        <section class="review-document" aria-labelledby="document-heading">
+        <section class="review-document review-pane" aria-labelledby="document-heading">
           <h2 id="document-heading">Текст работы студента</h2>
-          <article class="document-text">
+          <article class="document-text" id="document-scroll">
             <h3>{{ submission.filename }}</h3>
             {% if submission.content %}
-              <pre>{{ submission.content }}</pre>
+              <pre id="document-pre">{{ submission.content }}</pre>
             {% else %}
               <p>Текст работы недоступен. Возможно, это запись, созданная до сохранения содержимого.</p>
             {% endif %}
           </article>
         </section>
 
-        <section class="review-verdicts" aria-labelledby="verdicts-heading">
-          <h2 id="verdicts-heading">Вердикты ИИ</h2>
+        <section class="review-verdicts review-pane" aria-labelledby="verdicts-heading">
+          <div class="verdicts-head">
+            <h2 id="verdicts-heading">Вердикты ИИ</h2>
+            <span class="ai-badge" title="Решение о допуске принимает только преподаватель">Предварительно</span>
+          </div>
+
           {% if review_checklist %}
-            {% if review_summary %}
-              <p class="review-summary">{{ review_summary }}</p>
-            {% endif %}
-            <div class="verdict-list">
-              {% for criterion in review_checklist %}
-                <article class="verdict-card">
-                  <div class="verdict-copy">
-                    <h3>{{ criterion.title }}</h3>
-                    <p><strong>Фрагмент:</strong> {{ criterion.evidence or "Цитата не приведена" }}</p>
-                    <p><strong>Комментарий:</strong> {{ criterion.remark }}</p>
-                    <p><strong>Рекомендация:</strong> {{ criterion.recommendation }}</p>
+            <div class="verdicts-scroll">
+              <div class="review-overview review-overview-{{ review_stats.level }}">
+                <div class="overview-ring" style="--percent: {{ review_stats.percent }};" role="img" aria-label="Выполнено {{ review_stats.percent }}%">
+                  <span>{{ review_stats.percent }}<small>%</small></span>
+                </div>
+                <div class="overview-copy">
+                  <p class="overview-headline">{{ review_stats.headline }}</p>
+                  <p class="overview-sub">{{ review_stats.ok_text }}</p>
+                  <div class="overview-bar" role="presentation">
+                    {% for item in review_checklist %}
+                      <span class="bar-seg bar-seg-{{ item.verdict_class }}" title="{{ item.title }}: {{ item.verdict }}"></span>
+                    {% endfor %}
                   </div>
-                  <span class="verdict-status verdict-{{ criterion.verdict_class }}">{{ criterion.verdict }}</span>
-                </article>
-              {% endfor %}
+                  <ul class="overview-legend">
+                    <li><i class="dot dot-ok"></i>Есть <b>{{ review_stats.counts.ok }}</b></li>
+                    <li><i class="dot dot-revision"></i>Частично <b>{{ review_stats.counts.revision }}</b></li>
+                    <li><i class="dot dot-no"></i>Нет <b>{{ review_stats.counts.no }}</b></li>
+                  </ul>
+                </div>
+              </div>
+
+              {% if review_stats.attention %}
+                <div class="attention-box">
+                  <span class="attention-title">Требуют внимания:</span>
+                  {% for item in review_stats.attention %}
+                    <a class="attention-link attention-{{ item.verdict_class }}" href="#verdict-{{ item.index }}" data-jump="{{ item.index }}">{{ item.index }}. {{ item.title }}</a>
+                  {% endfor %}
+                </div>
+              {% endif %}
+
+              <p class="review-summary">{{ review_stats.intro }}</p>
+
+              <div class="verdict-toolbar" role="toolbar" aria-label="Фильтр вердиктов">
+                <div class="filter-chips">
+                  <button type="button" class="filter-chip is-active" data-filter="all">Все <span>{{ review_stats.total }}</span></button>
+                  <button type="button" class="filter-chip" data-filter="attention">Требуют внимания <span>{{ review_stats.attention_count }}</span></button>
+                  <button type="button" class="filter-chip" data-filter="ok">Выполнено <span>{{ review_stats.counts.ok }}</span></button>
+                </div>
+                <div class="toolbar-actions">
+                  <button type="button" class="link-button" id="expand-all">Развернуть все</button>
+                  <button type="button" class="link-button" id="collapse-all">Свернуть все</button>
+                </div>
+              </div>
+
+              <div class="verdict-list">
+                {% for criterion in review_checklist %}
+                  <details class="verdict-card verdict-card-{{ criterion.verdict_class }}" id="verdict-{{ loop.index }}"
+                           data-verdict-class="{{ criterion.verdict_class }}"
+                           data-title="{{ criterion.title }}"
+                           data-recommendation="{{ criterion.recommendation }}"
+                           {% if criterion.needs_attention %}open{% endif %}>
+                    <summary>
+                      <span class="verdict-index">{{ loop.index }}</span>
+                      <span class="verdict-heading">
+                        <span class="verdict-title">{{ criterion.title }}</span>
+                        <span class="verdict-preview">{{ criterion.remark | truncate(120, True, "…") }}</span>
+                      </span>
+                      <span class="verdict-status verdict-{{ criterion.verdict_class }}">{{ criterion.verdict }}</span>
+                      <span class="verdict-chevron" aria-hidden="true"></span>
+                    </summary>
+                    <div class="verdict-body">
+                      <div class="verdict-field">
+                        <span class="field-label">Фрагмент из работы</span>
+                        {% if criterion.evidence %}
+                          <blockquote class="evidence">{{ criterion.evidence }}</blockquote>
+                          <button type="button" class="link-button locate-btn" data-evidence="{{ criterion.evidence }}">Показать в тексте ↖</button>
+                        {% else %}
+                          <p class="muted-note">Цитата не приведена: в работе не найдено подходящего фрагмента.</p>
+                        {% endif %}
+                      </div>
+                      <div class="verdict-field">
+                        <span class="field-label">Комментарий</span>
+                        <p class="field-text">{{ criterion.remark }}</p>
+                      </div>
+                      <div class="verdict-field verdict-recommendation">
+                        <span class="field-label">Рекомендация</span>
+                        <p class="field-text">{{ criterion.recommendation }}</p>
+                      </div>
+                    </div>
+                  </details>
+                {% endfor %}
+              </div>
+              <p class="filter-empty" id="filter-empty" hidden>В этой категории пока ничего нет.</p>
             </div>
           {% else %}
-            <p>Автоматический анализ для этой работы пока не выполнен.</p>
+            <p class="empty-review">Автоматический анализ для этой работы пока не выполнен.</p>
           {% endif %}
         </section>
       </div>
 
       <form id="review-decision-form" class="review-decision" data-submission-id="{{ work_id }}">
-        <label for="review-comment">Комментарий преподавателя</label>
+        <div class="review-decision-head">
+          <label for="review-comment">Комментарий преподавателя</label>
+          {% if review_stats and review_stats.attention_count %}
+            <button type="button" class="link-button" id="insert-recommendations">Подставить рекомендации ИИ</button>
+          {% endif %}
+        </div>
         <textarea id="review-comment" name="comment" rows="3" placeholder="Напишите комментарий студенту..."></textarea>
         <div class="review-actions">
           <button class="btn btn-green" type="submit" data-decision="approved">Допустить</button>
@@ -94,6 +171,7 @@
       fetch("/api/logout").then(() => window.location.href = "/login");
     }
   </script>
+  <script src="/static/review_utils.js"></script>
   <script src="/static/teacher_review.js"></script>
 </body>
 </html>
