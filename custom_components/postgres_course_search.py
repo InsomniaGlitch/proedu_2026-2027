@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import time
 
 import psycopg
@@ -13,6 +14,13 @@ logger = logging.getLogger(__name__)
 
 VECTOR_DIMENSION = 1024
 TABLE = "public.document_chunks"
+DOCUMENTS_TABLE = "public.documents"
+
+FILE_EXTENSION_RE = re.compile(
+    r"\.(?:txt|md|pdf|docx?|html?|rtf)$",
+    re.IGNORECASE,
+)
+MAX_TITLE_LENGTH = 200
 
 
 def required_setting(name: str) -> str:
@@ -47,6 +55,43 @@ def extract_text(value) -> str:
         )
 
     return str(value or "").strip()
+
+
+def document_title(filename) -> str:
+    """
+    Build a display title from documents.filename.
+
+    The result goes into a one-line chunk header that is parsed by
+    sources_formatter.py, so control characters and square brackets
+    are removed. An empty string means "title unknown".
+    """
+    if filename is None:
+        return ""
+    title = str(filename)
+    title = re.sub(r"[\x00-\x1f\x7f]+", " ", title)
+    title = re.sub(r"\s+", " ", title).strip()
+    title = FILE_EXTENSION_RE.sub("", title).strip()
+    title = title.replace("[", "(").replace("]", ")")
+    if len(title) > MAX_TITLE_LENGTH:
+        title = title[: MAX_TITLE_LENGTH - 1].rstrip() + "…"
+    return title
+
+
+def chunk_header(rank, document_id, chunk_id, distance, title) -> str:
+    """
+    Header of one chunk passed to the agent.
+
+    This format is a contract with sources_formatter.py (HEADER_RE):
+    change both files together. document_title is optional there.
+    """
+    header = (
+        f"[{rank}; document_id={document_id}; "
+        f"chunk_id={chunk_id}; "
+        f"cosine_distance={distance:.4f}"
+    )
+    if title:
+        header += f"; document_title={title}"
+    return header + "]"
 
 
 class PostgresCourseSearch(Component):
@@ -143,17 +188,22 @@ class PostgresCourseSearch(Component):
             format(float(value), ".9g") for value in embedding
         ) + "]"
 
+        # LEFT JOIN: a chunk must not disappear when its document row is
+        # missing. documents.text (the whole document) is not selected.
         sql = f"""
             SELECT
-                id,
-                document_id,
-                content,
-                embedding <=> %s::vector AS distance
-            FROM {TABLE}
-            WHERE embedding IS NOT NULL
-              AND content IS NOT NULL
-              AND btrim(content) <> ''
-            ORDER BY embedding <=> %s::vector
+                c.id,
+                c.document_id,
+                d.filename,
+                c.content,
+                c.embedding <=> %s::vector AS distance
+            FROM {TABLE} AS c
+            LEFT JOIN {DOCUMENTS_TABLE} AS d
+                ON d.id = c.document_id
+            WHERE c.embedding IS NOT NULL
+              AND c.content IS NOT NULL
+              AND btrim(c.content) <> ''
+            ORDER BY c.embedding <=> %s::vector
             LIMIT %s
         """
 
@@ -177,7 +227,7 @@ class PostgresCourseSearch(Component):
 
         accepted = []
 
-        for rank, (chunk_id, document_id, content, distance) in enumerate(
+        for rank, (chunk_id, document_id, filename, content, distance) in enumerate(
             rows, 1
         ):
             if distance is None:
@@ -186,12 +236,14 @@ class PostgresCourseSearch(Component):
             distance = float(distance)
 
             if distance <= threshold:
-                accepted.append(
-                    f"[{rank}; document_id={document_id}; "
-                    f"chunk_id={chunk_id}; "
-                    f"cosine_distance={distance:.4f}]\n"
-                    f"{content}"
+                header = chunk_header(
+                    rank,
+                    document_id,
+                    chunk_id,
+                    distance,
+                    document_title(filename),
                 )
+                accepted.append(f"{header}\n{content}")
 
         logger.info(
             "Tutor RAG timings: embedding_ms=%.1f db_ms=%.1f "
