@@ -51,7 +51,7 @@
                 <th scope="col">Дата</th>
                 <th scope="col">Название файла</th>
                 <th scope="col">Статус</th>
-                <th scope="col">Комментарий преподавателя</th>
+                <th scope="col">Результат проверки</th>
               </tr>
             </thead>
             <tbody>
@@ -67,11 +67,15 @@
                   {% elif view.kind == "reviewer" %}
                     <div class="fb-summary">
                       <span class="fb-label">ИИ-проверка</span>
+			{% if view.points is defined and view.points is not none %}
+                        <span class="fb-chip fb-chip-score">Предварительно {{ view.points }} из {{ view.max_points }}</span>
+                      {% endif %}
                       <span class="fb-chip fb-chip-ok" title="Раскрыто полностью">✓ {{ view.counts.ok }}</span>
                       <span class="fb-chip fb-chip-revision" title="Раскрыто частично">◐ {{ view.counts.revision }}</span>
                       <span class="fb-chip fb-chip-no" title="Не раскрыто">✕ {{ view.counts.no }}</span>
                     </div>
                     {% if view.intro %}<p class="fb-intro">{{ view.intro }}</p>{% endif %}
+		    {% if view.score_note %}<p class="fb-intro">{{ view.score_note }}</p>{% endif %}
                     <details class="fb-details">
                       <summary>Показать разбор по блокам</summary>
                       <ul class="fb-sections">
@@ -79,6 +83,9 @@
                           <li class="fb-section fb-section-{{ section.verdict_class }}">
                             <div class="fb-section-head">
                               <span class="fb-section-title">{{ section.title }}</span>
+			      {% if section.points is defined and section.points is not none %}
+                                <span class="fb-chip fb-chip-score">{{ section.points }} из {{ section.max_points }}</span>
+                              {% endif %}
                               <span class="verdict-status verdict-{{ section.verdict_class }}">{{ section.verdict }}</span>
                             </div>
                             {% if section.remark %}<p>{{ section.remark }}</p>{% endif %}
@@ -89,6 +96,10 @@
                         {% endfor %}
                       </ul>
                     </details>
+                    {% if view.teacher %}
+                      <p class="fb-teacher-comment"><strong>Решение преподавателя</strong> {{ view.teacher.decision }}</p>
+                      {% if view.teacher.comment %}<p class="fb-teacher-comment">{{ view.teacher.comment }}</p>{% endif %}
+                    {% endif %}
                   {% elif view.kind == "teacher" %}
                     <span class="verdict-status verdict-{{ view.decision_class if view.decision_class != 'none' else 'ok' }}">{{ view.decision }}</span>
                     {% if view.comment %}<p class="fb-teacher-comment">{{ view.comment }}</p>{% endif %}

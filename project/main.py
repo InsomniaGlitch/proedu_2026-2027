@@ -438,7 +438,15 @@ REVIEW_BLOCK_TITLES = {
 
 
 REVIEW_VERDICT_CLASSES = {"есть": "ok", "частично": "revision", "нет": "no"}
-
+COURSE_REVIEW_BLOCK_TITLES = {
+    "ideas": "Основная идея",
+    "content": "Содержание",
+    "standards": "Точность выбора комбинации стандартов",
+    "justification": "Обоснование выбора",
+    "tools": "Инструменты отчётности",
+    "priorities": "Приоритетные разделы отчётности (E, S, G)",
+    "assurance": "Рекомендации по внешнему заверению",
+}
 
 def parse_reviewer_checklist(value):
     if isinstance(value, str):
@@ -457,18 +465,28 @@ def parse_reviewer_checklist(value):
     if not isinstance(checklist, list):
         return []
 
+    version = result.get("rubric_version")
+    scored = isinstance(version, str) and version.startswith("openedu-ora-score-v1:")
+    titles = {**REVIEW_BLOCK_TITLES, **COURSE_REVIEW_BLOCK_TITLES}
+
     parsed = []
     for item in checklist:
         if not isinstance(item, dict):
             continue
         block_id = item.get("block_id")
         verdict = item.get("verdict")
-        if block_id not in REVIEW_BLOCK_TITLES or verdict not in REVIEW_VERDICT_CLASSES:
+        if block_id not in titles or verdict not in REVIEW_VERDICT_CLASSES:
             continue
+        points, max_points = item.get("points"), item.get("max_points")
+        if (not scored or type(points) is not int or type(max_points) is not int or not 0 <= points <= max_points or max_points == 0):
+            points = max_points = None
         parsed.append(
             {
                 "block_id": block_id,
-                "title": REVIEW_BLOCK_TITLES[block_id],
+                "title": titles[block_id],
+                "points": points,
+                "max_points": max_points,
+                "rubric_version": version,
                 "verdict": verdict,
                 "verdict_class": REVIEW_VERDICT_CLASSES[verdict],
                 "needs_attention": verdict != "есть",
@@ -502,8 +520,18 @@ def summarize_review(checklist: list, feedback_text=None) -> dict:
         counts[item["verdict_class"]] += 1
 
     attention = [item for item in checklist if item["needs_attention"]]
-    points = counts["ok"] + counts["revision"] * 0.5
-    percent = round(points / total * 100) if total else 0
+    scored = bool(checklist) and all(item.get("points") is not None for item in checklist)
+    points = sum(item["points"] for item in checklist) if scored else None
+    max_points = sum(item["max_points"] for item in checklist) if scored else None
+    coverage = counts["ok"] + counts["revision"] * 0.5
+    percent = round(points / max_points * 100) if scored else round(coverage / total * 100) if total else 0
+    score_note = ""
+    if scored:
+        assignment = checklist[0]["rubric_version"].rsplit(":", 1)[-1]
+        if assignment.startswith("4.1-"):
+            score_note = "Баллы по тексту ответа. Исходная схема не передана Reviewer."
+        elif assignment == "4.3":
+            score_note = "Баллы по условию и рубрике курса. Экспертное решение не передано Reviewer."
 
     if not total:
         level = "none"
@@ -535,6 +563,9 @@ def summarize_review(checklist: list, feedback_text=None) -> dict:
         "total": total,
         "counts": counts,
         "percent": percent,
+        "points": points,
+        "max_points": max_points,
+        "score_note": score_note,
         "level": level,
         "headline": headlines[level],
         "ok_text": f"{counts['ok']} из {total} блоков раскрыты полностью" if total else "",
@@ -553,6 +584,8 @@ _FEEDBACK_HEADER_RE = re.compile(
     r"(есть|частично|нет)\s*$"
 )
 _FEEDBACK_RECOMMENDATION_RE = re.compile(r"(?m)^Рекомендация:\s*")
+_INLINE_FEEDBACK_HEADER_RE = re.compile(r"(?m)^(.+?):\s*(есть|частично|нет)\.\s*")
+_INLINE_FEEDBACK_RECOMMENDATION_RE = re.compile(r"(?m)(?:^|\s)Рекомендация:\s*")
 _TEACHER_FEEDBACK_RE = re.compile(
     r"^Решение:\s*(?P<decision>[^\n]+)"
     r"(?:\n\s*\nКомментарий преподавателя:\s*\n(?P<comment>.*))?$",
@@ -607,6 +640,40 @@ def parse_feedback_text(text) -> dict | None:
             "total": len(sections),
         }
 
+    inline_headers = list(_INLINE_FEEDBACK_HEADER_RE.finditer(text))
+    if inline_headers:
+        sections = []
+        counts = {"ok": 0, "revision": 0, "no": 0}
+        for position, header in enumerate(inline_headers):
+            end = inline_headers[position + 1].start() if position + 1 < len(inline_headers) else len(text)
+            body = text[header.end():end].strip()
+            split = _INLINE_FEEDBACK_RECOMMENDATION_RE.search(body)
+            if split:
+                remark = body[:split.start()].strip()
+                recommendation = body[split.end():].strip()
+            else:
+                remark, recommendation = body, ""
+            verdict = header.group(2)
+            verdict_class = REVIEW_VERDICT_CLASSES[verdict]
+            counts[verdict_class] += 1
+            sections.append(
+                {
+                    "title": header.group(1).strip(),
+                    "verdict": verdict,
+                    "verdict_class": verdict_class,
+                    "needs_attention": verdict != "есть",
+                    "remark": remark,
+                    "recommendation": recommendation,
+                }
+            )
+        return {
+            "kind": "reviewer",
+            "intro": text[:inline_headers[0].start()].strip(),
+            "sections": sections,
+            "counts": counts,
+            "total": len(sections),
+        }
+
     teacher = _TEACHER_FEEDBACK_RE.match(text)
     if teacher:
         decision = teacher.group("decision").strip()
@@ -631,6 +698,17 @@ def student_dashboard(request: Request):
         request, "student_dashboard.html", {"username": session["username"]}
     )
 
+def student_feedback_view(submission):
+    previous = parse_feedback_text(submission["feedback"])
+    checklist = parse_reviewer_checklist(submission["review_result"])
+    if not checklist:
+        return previous
+    return {
+        "kind": "reviewer",
+        "sections": checklist,
+        "teacher": previous if previous and previous["kind"] == "teacher" else None,
+        **summarize_review(checklist, submission["review_feedback"]),
+    }
 
 @app.get("/submissions", response_class=HTMLResponse)
 def submissions_page(request: Request):
@@ -645,7 +723,7 @@ def submissions_page(request: Request):
         {
             "username": session["username"],
             "submissions": [
-                {**submission, "feedback_view": parse_feedback_text(submission["feedback"])}
+                {**submission, "feedback_view": student_feedback_view(submission)}
                 for submission in get_student_submissions(session["user_id"])
             ],
         },
@@ -659,15 +737,25 @@ def get_student_submissions(user_id: int):
             cur.execute(
                 """
                 SELECT s.id, u.username, s.file, s.status, s.created_at,
-                       feedback.text
+                       feedback.text, ai.checklist_results, ai.text
                 FROM submissions AS s
                 JOIN users AS u ON u.id = s.student_id
                 LEFT JOIN LATERAL (
+                    SELECT r.checklist_results, f.text
+                    FROM review_runs AS rr
+                    JOIN reviews AS r ON r.run_uuid = rr.uuid
+                    JOIN feedbacks AS f ON f.id = r.feedback_id
+                    WHERE rr.submission_id = s.id AND rr.run_status = 'completed'
+                    ORDER BY r.id DESC
+                    LIMIT 1
+                ) AS ai ON TRUE
+                LEFT JOIN LATERAL (
                     SELECT f.text
-                    FROM grades AS g
-                    JOIN feedbacks AS f ON f.id = g.feedback_id
-                    WHERE g.submission_id = s.id
-                    ORDER BY g.created_at DESC
+                    FROM review_runs AS rr
+                    JOIN reviews AS r ON r.run_uuid = rr.uuid
+                    JOIN feedbacks AS f ON f.id = r.feedback_id
+                    WHERE rr.submission_id = s.id
+                    ORDER BY r.id DESC
                     LIMIT 1
                 ) AS feedback ON TRUE
                 WHERE u.id = %s
@@ -683,9 +771,12 @@ def get_student_submissions(user_id: int):
                 "filename": parse_submission_file(file_value)["filename"],
                 "status": status,
                 "date": created_at.strftime("%d.%m.%Y %H:%M"),
-                "feedback": feedback_text,
+                "feedback": feedback_text if feedback_text is not None else review_feedback,
+                "review_result": review_result,
+                "review_feedback": review_feedback,
             }
-            for submission_id, username, file_value, status, created_at, feedback_text in rows
+            for (submission_id, username, file_value, status, created_at, feedback_text,
+                 review_result, review_feedback) in rows
         ]
     finally:
         conn.close()
@@ -1059,18 +1150,15 @@ def teacher_review_page(work_id: int, request: Request):
             row = cur.fetchone()
             cur.execute(
                 """
-                SELECT r.checklist_results, f.text
-                                FROM review_runs AS rr
-                                JOIN reviews AS r ON r.run_uuid = rr.uuid
-                JOIN feedbacks AS f ON f.id = r.feedback_id
-                                WHERE rr.submission_id = %s
-                                    AND rr.run_status = 'completed'
-                                ORDER BY r.id DESC
-                LIMIT 1
+                SELECT f.text
+                FROM grades AS g
+                JOIN feedbacks AS f ON f.id = g.feedback_id
+                WHERE g.submission_id = %s
+                ORDER BY g.created_at DESC, g.id DESC
                 """,
                 (work_id,),
             )
-            review_row = cur.fetchone()
+            review_rows = cur.fetchall()
     finally:
         conn.close()
     if row is None:
@@ -1078,8 +1166,15 @@ def teacher_review_page(work_id: int, request: Request):
 
     student, file_value, status = row
     submission_file = parse_submission_file(file_value)
-    review_checklist = parse_reviewer_checklist(review_row[0]) if review_row else []
-    review_summary = review_row[1] if review_row else None
+    review_summary = None
+    review_sections = []
+    for (feedback_text,) in review_rows:
+        feedback_view = parse_feedback_text(feedback_text)
+        if feedback_view and feedback_view["kind"] == "reviewer":
+            review_summary = feedback_text
+            review_sections = feedback_view["sections"]
+            break
+    review_checklist = [{**section, "evidence": ""} for section in review_sections]
     review_stats = summarize_review(review_checklist, review_summary) if review_checklist else None
     return templates.TemplateResponse(
         request,
@@ -1356,14 +1451,6 @@ async def create_submission(request: Request, file: UploadFile = File(...)):
             content={"status": "error", "message": "Reviewer не вернул идентификатор работы"},
         )
 
-    nested_result = reviewer_result.get("result")
-    if isinstance(nested_result, dict):
-        feedback_text = nested_result.get("feedback_text")
-    else:
-        feedback_text = reviewer_result.get("feedback_text")
-    if not isinstance(feedback_text, str) or not feedback_text.strip():
-        feedback_text = "Предварительная проверка Reviewer завершена. Решение принимает преподаватель."
-
     conn = get_db_connection()
     try:
         with conn.cursor() as cur:
@@ -1381,27 +1468,6 @@ async def create_submission(request: Request, file: UploadFile = File(...)):
                     status_code=502,
                     content={"status": "error", "message": "Не удалось связать проверку с загрузкой"},
                 )
-
-            cur.execute(
-                """
-                INSERT INTO feedbacks (text)
-                VALUES (%s)
-                ON CONFLICT (text) DO UPDATE SET text = EXCLUDED.text
-                RETURNING id
-                """,
-                (feedback_text,),
-            )
-            feedback_id = cur.fetchone()[0]
-            cur.execute(
-                """
-                INSERT INTO grades (
-                    student_id, submission_id, feedback_id, final_score,
-                    graded_by, created_at
-                )
-                VALUES (%s, %s, %s, NULL, NULL, CURRENT_TIMESTAMP)
-                """,
-                (session["user_id"], submission_id, feedback_id),
-            )
         conn.commit()
     except psycopg2.Error:
         conn.rollback()

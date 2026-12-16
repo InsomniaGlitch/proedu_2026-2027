@@ -54,16 +54,22 @@
 
         <section class="review-verdicts review-pane" aria-labelledby="verdicts-heading">
           <div class="verdicts-head">
-            <h2 id="verdicts-heading">Вердикты ИИ</h2>
+            <h2 id="verdicts-heading">Оценка Reviewer</h2>
             <span class="ai-badge" title="Решение о допуске принимает только преподаватель">Предварительно</span>
           </div>
 
           {% if review_checklist %}
             <div class="verdicts-scroll">
               <div class="review-overview review-overview-{{ review_stats.level }}">
-                <div class="overview-ring" style="--percent: {{ review_stats.percent }};" role="img" aria-label="Выполнено {{ review_stats.percent }}%">
-                  <span>{{ review_stats.percent }}<small>%</small></span>
-                </div>
+                {% if review_stats.points is not none %}
+                  <div class="overview-ring" style="--percent: {{ review_stats.percent }};" role="img" aria-label="Предварительные баллы {{ review_stats.points }} из {{ review_stats.max_points }}">
+                    <span class="score-fraction">{{ review_stats.points }}/{{ review_stats.max_points }}</span>
+                  </div>
+                {% else %}
+                  <div class="overview-ring" style="--percent: {{ review_stats.percent }};" role="img" aria-label="Раскрытие критериев {{ review_stats.percent }}%">
+                    <span>{{ review_stats.percent }}<small>%</small></span>
+                  </div>
+                {% endif %}
                 <div class="overview-copy">
                   <p class="overview-headline">{{ review_stats.headline }}</p>
                   <p class="overview-sub">{{ review_stats.ok_text }}</p>
@@ -90,6 +96,7 @@
               {% endif %}
 
               <p class="review-summary">{{ review_stats.intro }}</p>
+              {% if review_stats.score_note %}<p class="review-summary">{{ review_stats.score_note }}</p>{% endif %}
 
               <div class="verdict-toolbar" role="toolbar" aria-label="Фильтр вердиктов">
                 <div class="filter-chips">
@@ -116,7 +123,11 @@
                         <span class="verdict-title">{{ criterion.title }}</span>
                         <span class="verdict-preview">{{ criterion.remark | truncate(120, True, "…") }}</span>
                       </span>
-                      <span class="verdict-status verdict-{{ criterion.verdict_class }}">{{ criterion.verdict }}</span>
+                      {% if criterion.points is not none %}
+                        <span class="fb-chip fb-chip-score">{{ criterion.points }} из {{ criterion.max_points }}</span>
+                      {% else %}
+                        <span class="verdict-status verdict-{{ criterion.verdict_class }}">{{ criterion.verdict }}</span>
+                      {% endif %}
                       <span class="verdict-chevron" aria-hidden="true"></span>
                     </summary>
                     <div class="verdict-body">

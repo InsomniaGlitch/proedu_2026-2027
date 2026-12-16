@@ -552,6 +552,8 @@ body {
   font-weight: 800;
 }
 
+.overview-ring .score-fraction { font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+
 .overview-ring small {
   font-size: 13px;
   font-weight: 700;
@@ -1184,6 +1186,7 @@ body {
 .fb-chip-ok { background: #dcfce7; color: #166534; }
 .fb-chip-revision { background: #fef3c7; color: #92400e; }
 .fb-chip-no { background: #fee2e2; color: #991b1b; }
+.fb-chip-score { background: #dbeafe; color: #1e40af; font-variant-numeric: tabular-nums; }
 
 .fb-intro,
 .fb-teacher-comment {
