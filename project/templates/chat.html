@@ -34,34 +34,78 @@
     </aside>
 
     <main class="main-content chat-main">
-      <header class="content-header">
-        <h1>Чат с Tutor</h1>
-        <p class="role-label">Здравствуйте, {{ username }}! Задайте вопрос помощнику.</p>
+      <header class="content-header chat-header">
+        <div>
+          <h1>Чат с Tutor</h1>
+          <p class="role-label">Здравствуйте, {{ username }}! Задайте вопрос помощнику.</p>
+        </div>
+        <div class="chat-header-tools">
+          <button id="chat-list-toggle" class="chat-tool-btn chat-list-toggle" type="button" aria-controls="chat-list-panel" aria-expanded="false">
+            <span aria-hidden="true">☰</span> Чаты
+          </button>
+          <span id="chat-service-badge" class="chat-badge is-checking" role="status" aria-live="polite">
+            <span class="chat-badge-dot" aria-hidden="true"></span>
+            <span id="chat-service-label">Проверка…</span>
+          </span>
+        </div>
       </header>
 
-      <section class="chat-panel" aria-label="Чат с демо-помощником">
-        <div id="chat-messages" class="chat-messages" role="log" aria-live="polite" aria-relevant="additions">
-          {% if history %}
-            {% for message in history %}
-            <div class="chat-message {{ 'bot' if message.sender == 'ai' else message.sender }}-message">
-              <p>{{ message.text }}</p>
+      <div id="chat-layout" class="chat-layout">
+        <aside id="chat-list-panel" class="chat-list" aria-label="Список чатов">
+          <div class="chat-list-head">
+            <button id="chat-new" class="btn btn-blue chat-new" type="button">＋ Новый чат</button>
+            <button id="chat-list-collapse" class="chat-tool-btn chat-list-collapse" type="button" title="Свернуть список чатов" aria-label="Свернуть список чатов">«</button>
+          </div>
+          <ul id="chat-list" class="chat-list-items"></ul>
+        </aside>
+        <div id="chat-backdrop" class="chat-backdrop" hidden></div>
+
+        <section class="chat-panel" aria-label="Чат с демо-помощником">
+          <div class="chat-panel-head">
+            <button id="chat-list-expand" class="chat-tool-btn chat-list-expand" type="button" title="Показать список чатов" aria-label="Показать список чатов" hidden>»</button>
+            <h2 id="chat-title" class="chat-title">Новый чат</h2>
+          </div>
+
+          <div class="chat-scroll-wrap">
+            <div id="chat-messages" class="chat-messages" role="log" aria-live="polite" aria-relevant="additions">
+              <noscript>
+                <div class="chat-message bot-message"><p>Для работы чата нужен включённый JavaScript.</p></div>
+              </noscript>
             </div>
-            {% endfor %}
-          {% else %}
-            <div class="chat-message bot-message greeting">
-              <p>Здравствуйте! Я ваш ИИ-помощник по курсу «Устойчивое развитие». Могу объяснить сложные термины, помочь с планом кейса или подсказать, где искать информацию. Чем я могу вам помочь?</p>
-            </div>
-          {% endif %}
-        </div>
-        <form id="chat-form" class="chat-form">
-          <label class="visually-hidden" for="chat-input">Ваше сообщение</label>
-          <textarea id="chat-input" name="message" rows="1" placeholder="Напишите сообщение..." required></textarea>
-          <button class="btn btn-blue" type="submit">Отправить</button>
-        </form>
-        <p id="chat-status" class="chat-status" role="status" aria-live="polite"></p>
-      </section>
+            <button id="chat-jump" class="chat-jump" type="button" aria-label="К последнему сообщению" title="К последнему сообщению" hidden>↓</button>
+          </div>
+
+          <div id="chat-service-notice" class="chat-service-notice" role="status" hidden></div>
+
+          <form id="chat-form" class="chat-form">
+            <label class="visually-hidden" for="chat-input">Ваше сообщение</label>
+            <textarea id="chat-input" name="message" rows="1" placeholder="Напишите сообщение…" autocomplete="off" required></textarea>
+            <button id="chat-submit" class="btn btn-blue" type="submit">Отправить</button>
+            <button id="chat-stop" class="btn chat-stop" type="button" hidden>■ Остановить</button>
+          </form>
+          <div class="chat-hint-row">
+            <p>Tutor может ошибаться — проверяйте важное по материалам курса. Он не выполняет задания за вас и не ставит оценки.</p>
+            <span id="chat-counter" class="chat-counter" aria-live="polite"></span>
+          </div>
+          <p id="chat-status" class="chat-status" role="status" aria-live="polite"></p>
+        </section>
+      </div>
     </main>
   </div>
+
+  <div id="chat-confirm" class="chat-modal" role="dialog" aria-modal="true" aria-labelledby="chat-confirm-title" aria-describedby="chat-confirm-text" hidden>
+    <div class="chat-modal-card">
+      <h2 id="chat-confirm-title">Удалить чат?</h2>
+      <p id="chat-confirm-text"></p>
+      <div class="chat-modal-actions">
+        <button id="chat-confirm-cancel" class="btn chat-btn-secondary" type="button">Отмена</button>
+        <button id="chat-confirm-ok" class="btn chat-btn-danger" type="button">Удалить</button>
+      </div>
+    </div>
+  </div>
+  <div id="chat-toast" class="chat-toast" role="status" aria-live="polite" hidden></div>
+
+  <script id="chat-bootstrap" type="application/json">{{ bootstrap | tojson }}</script>
   <script>
     function logout(event) {
       event.preventDefault();
@@ -69,6 +113,7 @@
     }
   </script>
   <script src="/static/chat_utils.js"></script>
+  <script src="/static/chat_markdown.js"></script>
   <script src="/static/chat.js"></script>
 </body>
 </html>

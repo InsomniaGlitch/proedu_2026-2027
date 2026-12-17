@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import html
 import json
@@ -67,6 +68,14 @@ class RegisterRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str
+    # Чат, в который пишем (если не указан — последний активный чат).
+    chat_id: int | None = None
+    # id сообщения пользователя, которое переписываем: оно и всё после него удаляются.
+    replace_from: int | None = None
+
+
+class ChatRenameRequest(BaseModel):
+    title: str
 
 
 class ReviewRequest(BaseModel):
@@ -940,23 +949,146 @@ def feature_placeholder(request: Request, role: str, title: str):
     )
 
 
-def get_or_create_chat_session(user_id: int) -> int:
+CHAT_MESSAGE_MAX_LENGTH = 4000
+CHAT_TITLE_MAX_LENGTH = 60
+CHAT_AUTO_TITLE_LENGTH = 42
+DEFAULT_CHAT_TITLE = "Новый чат"
+
+_chat_schema_ready = False
+
+
+def ensure_chat_schema() -> None:
+    """Добавляет chat_sessions.title (название чата, задаётся переименованием).
+
+    Выполняется один раз за процесс. ALTER запускается только если колонки
+    ещё нет, поэтому пользователю БД без прав владельца таблицы он не нужен,
+    когда миграция уже применена вручную (см. INTEGRATION_GUIDE.md).
+    """
+    global _chat_schema_ready
+    if _chat_schema_ready:
+        return
+
     conn = get_db_connection()
+    try:
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'chat_sessions'
+                  AND column_name = 'title'
+                """
+            )
+            if cur.fetchone() is None:
+                cur.execute("ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS title text")
+    finally:
+        conn.close()
+    _chat_schema_ready = True
+
+
+def get_chat_connection():
+    ensure_chat_schema()
+    return get_db_connection()
+
+
+def derive_chat_title(text: str | None) -> str:
+    """Название чата по первому сообщению (как в ветке tutor: до 42 символов)."""
+    one_line = " ".join((text or "").split())
+    if len(one_line) > CHAT_AUTO_TITLE_LENGTH:
+        return one_line[:CHAT_AUTO_TITLE_LENGTH].rstrip() + "…"
+    return one_line
+
+
+def _iso(value) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+CHAT_SELECT_SQL = """
+    SELECT s.id,
+           s.title,
+           s.created_at,
+           COALESCE(MAX(m.created_at), s.created_at) AS updated_at,
+           COUNT(m.id) AS message_count,
+           (
+               SELECT f.text
+               FROM messages f
+               WHERE f.session_id = s.id AND f.sender = 'user'
+               ORDER BY f.created_at ASC, f.id ASC
+               LIMIT 1
+           ) AS first_user_text
+    FROM chat_sessions s
+    LEFT JOIN messages m ON m.session_id = s.id
+    WHERE s.user_id = %s
+"""
+
+
+def _chat_row_to_dict(row) -> dict:
+    chat_id, title, created_at, updated_at, message_count, first_user_text = row
+    return {
+        "id": chat_id,
+        "title": (title or "").strip()
+        or derive_chat_title(first_user_text)
+        or DEFAULT_CHAT_TITLE,
+        "created_at": _iso(created_at),
+        "updated_at": _iso(updated_at),
+        "message_count": int(message_count),
+    }
+
+
+def list_chats(user_id: int) -> list[dict]:
+    """Чаты пользователя: сначала недавно использованные."""
+    conn = get_chat_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                CHAT_SELECT_SQL
+                + " GROUP BY s.id ORDER BY updated_at DESC NULLS LAST, s.id DESC",
+                (user_id,),
+            )
+            return [_chat_row_to_dict(row) for row in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def get_chat(user_id: int, chat_id: int) -> dict | None:
+    """Чат пользователя или None, если его нет / он чужой."""
+    conn = get_chat_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                CHAT_SELECT_SQL + " AND s.id = %s GROUP BY s.id",
+                (user_id, chat_id),
+            )
+            row = cur.fetchone()
+            return _chat_row_to_dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def create_chat(user_id: int) -> tuple[int, bool]:
+    """Создаёт чат. Если у пользователя уже есть пустой, возвращает его.
+
+    Возвращает (id, created).
+    """
+    conn = get_chat_connection()
     try:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id
-                FROM chat_sessions
-                WHERE user_id = %s
-                ORDER BY created_at DESC, id DESC
+                SELECT s.id
+                FROM chat_sessions s
+                WHERE s.user_id = %s
+                  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id)
+                ORDER BY s.created_at DESC NULLS LAST, s.id DESC
                 LIMIT 1
                 """,
                 (user_id,),
             )
             row = cur.fetchone()
             if row is not None:
-                return row[0]
+                return row[0], False
 
             cur.execute(
                 """
@@ -966,20 +1098,59 @@ def get_or_create_chat_session(user_id: int) -> int:
                 """,
                 (user_id,),
             )
-            chat_session_id = cur.fetchone()[0]
+            chat_id = cur.fetchone()[0]
         conn.commit()
-        return chat_session_id
+        return chat_id, True
     finally:
         conn.close()
 
 
-def get_chat_history(chat_session_id: int) -> list[dict[str, str]]:
-    conn = get_db_connection()
+def get_or_create_chat_session(user_id: int) -> int:
+    """Последний активный чат пользователя; если чатов нет — создаёт новый."""
+    chats = list_chats(user_id)
+    if chats:
+        return chats[0]["id"]
+    return create_chat(user_id)[0]
+
+
+def rename_chat(user_id: int, chat_id: int, title: str) -> bool:
+    conn = get_chat_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE chat_sessions SET title = %s WHERE id = %s AND user_id = %s",
+                (title, chat_id, user_id),
+            )
+            updated = cur.rowcount > 0
+        conn.commit()
+        return updated
+    finally:
+        conn.close()
+
+
+def delete_chat(user_id: int, chat_id: int) -> bool:
+    """Удаляет чат вместе с сообщениями (messages.session_id — ON DELETE CASCADE)."""
+    conn = get_chat_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM chat_sessions WHERE id = %s AND user_id = %s",
+                (chat_id, user_id),
+            )
+            deleted = cur.rowcount > 0
+        conn.commit()
+        return deleted
+    finally:
+        conn.close()
+
+
+def get_chat_history(chat_session_id: int) -> list[dict]:
+    conn = get_chat_connection()
     try:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT sender, text
+                SELECT id, sender, text, created_at
                 FROM messages
                 WHERE session_id = %s
                 ORDER BY created_at ASC, id ASC
@@ -987,31 +1158,99 @@ def get_chat_history(chat_session_id: int) -> list[dict[str, str]]:
                 (chat_session_id,),
             )
             return [
-                {"sender": sender, "text": text}
-                for sender, text in cur.fetchall()
+                {
+                    "id": message_id,
+                    "sender": sender,
+                    "text": text,
+                    "created_at": _iso(created_at),
+                }
+                for message_id, sender, text, created_at in cur.fetchall()
             ]
     finally:
         conn.close()
 
 
-def save_chat_message(chat_session_id: int, sender: str, text: str) -> None:
-    conn = get_db_connection()
+def save_chat_message(chat_session_id: int, sender: str, text: str) -> dict:
+    conn = get_chat_connection()
     try:
         with conn.cursor() as cur:
             cur.execute(
                 """
                 INSERT INTO messages (session_id, sender, text, created_at)
                 VALUES (%s, %s, %s, CURRENT_TIMESTAMP)
+                RETURNING id, created_at
                 """,
                 (chat_session_id, sender, text),
             )
+            message_id, created_at = cur.fetchone()
         conn.commit()
+        return {
+            "id": message_id,
+            "sender": sender,
+            "text": text,
+            "created_at": _iso(created_at),
+        }
     finally:
         conn.close()
 
 
+def truncate_chat_from(chat_session_id: int, message_id: int) -> bool:
+    """Удаляет сообщение пользователя и всё, что после него (редактирование / «Повторить»).
+
+    Возвращает False, если такого сообщения пользователя в этом чате нет.
+    """
+    conn = get_chat_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT 1
+                FROM messages
+                WHERE id = %s AND session_id = %s AND sender = 'user'
+                """,
+                (message_id, chat_session_id),
+            )
+            if cur.fetchone() is None:
+                return False
+            cur.execute(
+                "DELETE FROM messages WHERE session_id = %s AND id >= %s",
+                (chat_session_id, message_id),
+            )
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def chat_auth_error(request: Request):
+    """(session, None) для студента или (None, JSONResponse с ошибкой)."""
+    session = get_session(request)
+    if session is None:
+        return None, JSONResponse(
+            status_code=401,
+            content={"status": "error", "message": "Войдите, чтобы пользоваться чатом"},
+        )
+    if session["role"] != "student":
+        return None, JSONResponse(
+            status_code=403,
+            content={"status": "error", "message": "Чат доступен только студентам"},
+        )
+    return session, None
+
+
+def chat_error(status_code: int, message: str, **extra) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={"status": "error", "message": message, **extra},
+    )
+
+
+CHAT_DB_ERROR = "Не удалось подключиться к PostgreSQL"
+CHAT_NOT_FOUND = "Чат не найден"
+
+
 @app.get("/chat", response_class=HTMLResponse)
-def student_chat_page(request: Request):
+def student_chat_page(request: Request, chat: int | None = None):
     session = get_session(request)
     if session is None:
         return RedirectResponse(url="/login", status_code=302)
@@ -1019,16 +1258,29 @@ def student_chat_page(request: Request):
         return RedirectResponse(url="/teacher/dashboard", status_code=302)
 
     try:
-        chat_session_id = get_or_create_chat_session(session["user_id"])
-        history = get_chat_history(chat_session_id)
+        chats = list_chats(session["user_id"])
+        active = next((item for item in chats if item["id"] == chat), None)
+        if active is None:
+            if chats:
+                active = chats[0]
+            else:
+                new_id, _ = create_chat(session["user_id"])
+                active = get_chat(session["user_id"], new_id)
+                chats = [active]
+        history = get_chat_history(active["id"])
     except psycopg2.Error:
         return templates.TemplateResponse(
             request,
             "chat.html",
             {
                 "username": session["username"],
-                "history": [],
-                "chat_error": "Не удалось загрузить историю чата",
+                "bootstrap": {
+                    "chats": [],
+                    "activeChatId": None,
+                    "messages": [],
+                    "maxLength": CHAT_MESSAGE_MAX_LENGTH,
+                    "error": "Не удалось загрузить историю чата",
+                },
             },
             status_code=503,
         )
@@ -1036,52 +1288,207 @@ def student_chat_page(request: Request):
     return templates.TemplateResponse(
         request,
         "chat.html",
-        {"username": session["username"], "history": history},
+        {
+            "username": session["username"],
+            "bootstrap": {
+                "chats": chats,
+                "activeChatId": active["id"],
+                "messages": history,
+                "maxLength": CHAT_MESSAGE_MAX_LENGTH,
+                "error": None,
+            },
+        },
     )
+
+
+@app.get("/api/chats")
+def api_list_chats(request: Request):
+    session, error = chat_auth_error(request)
+    if error:
+        return error
+    try:
+        return JSONResponse(content={"chats": list_chats(session["user_id"])})
+    except psycopg2.Error:
+        return chat_error(503, CHAT_DB_ERROR)
+
+
+@app.post("/api/chats")
+def api_create_chat(request: Request):
+    session, error = chat_auth_error(request)
+    if error:
+        return error
+    try:
+        chat_id, created = create_chat(session["user_id"])
+        chat = get_chat(session["user_id"], chat_id)
+    except psycopg2.Error:
+        return chat_error(503, CHAT_DB_ERROR)
+    return JSONResponse(
+        status_code=201 if created else 200,
+        content={"chat": chat, "created": created},
+    )
+
+
+@app.get("/api/chats/{chat_id}")
+def api_get_chat(chat_id: int, request: Request):
+    session, error = chat_auth_error(request)
+    if error:
+        return error
+    try:
+        chat = get_chat(session["user_id"], chat_id)
+        if chat is None:
+            return chat_error(404, CHAT_NOT_FOUND)
+        messages = get_chat_history(chat_id)
+    except psycopg2.Error:
+        return chat_error(503, CHAT_DB_ERROR)
+    return JSONResponse(content={"chat": chat, "messages": messages})
+
+
+@app.patch("/api/chats/{chat_id}")
+def api_rename_chat(chat_id: int, payload: ChatRenameRequest, request: Request):
+    session, error = chat_auth_error(request)
+    if error:
+        return error
+    title = " ".join(payload.title.split())
+    if not title:
+        return chat_error(400, "Введите название чата")
+    title = title[:CHAT_TITLE_MAX_LENGTH]
+    try:
+        if not rename_chat(session["user_id"], chat_id, title):
+            return chat_error(404, CHAT_NOT_FOUND)
+        chat = get_chat(session["user_id"], chat_id)
+    except psycopg2.Error:
+        return chat_error(503, CHAT_DB_ERROR)
+    return JSONResponse(content={"chat": chat})
+
+
+@app.delete("/api/chats/{chat_id}")
+def api_delete_chat(chat_id: int, request: Request):
+    session, error = chat_auth_error(request)
+    if error:
+        return error
+    try:
+        if not delete_chat(session["user_id"], chat_id):
+            return chat_error(404, CHAT_NOT_FOUND)
+    except psycopg2.Error:
+        return chat_error(503, CHAT_DB_ERROR)
+    return JSONResponse(content={"status": "ok"})
+
+
+@app.get("/api/chat/status")
+async def chat_status(request: Request):
+    """Состояние Tutor для индикатора в чате: ready / not_configured / offline."""
+    _session, error = chat_auth_error(request)
+    if error:
+        return error
+
+    missing = [
+        name
+        for name in ("LANGFLOW_FLOW_ID", "LANGFLOW_API_KEY")
+        if not os.getenv(name, "").strip()
+    ]
+    if missing:
+        return JSONResponse(content={"state": "not_configured", "missing": missing})
+
+    base_url = os.getenv("LANGFLOW_BASE_URL", "http://localhost:7860").rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            response = await client.get(f"{base_url}/health")
+        state = "ready" if response.status_code < 500 else "offline"
+    except httpx.HTTPError:
+        state = "offline"
+    return JSONResponse(content={"state": state, "missing": []})
+
+
+async def await_unless_disconnected(request: Request, coro):
+    """Ждёт coro; если браузер оборвал запрос («Остановить»), отменяет его.
+
+    Возвращает (результат, False) или (None, True), если клиент отключился.
+    Так оборванный запрос не оставляет в чате «осиротевший» ответ Tutor.
+    """
+    task = asyncio.ensure_future(coro)
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=0.5)
+            if done:
+                return task.result(), False
+            if await request.is_disconnected():
+                task.cancel()
+                return None, True
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
 
 
 @app.post("/api/chat")
 async def chat(payload: ChatRequest, request: Request):
-    session = get_session(request)
-    if session is None:
-        return JSONResponse(
-            status_code=401,
-            content={"status": "error", "message": "Войдите, чтобы пользоваться чатом"},
-        )
-    if session["role"] != "student":
-        return JSONResponse(
-            status_code=403,
-            content={"status": "error", "message": "Чат доступен только студентам"},
-        )
+    session, error = chat_auth_error(request)
+    if error:
+        return error
 
     message = payload.message.strip()
     if not message:
-        return JSONResponse(
-            status_code=400,
-            content={"status": "error", "message": "Введите сообщение"},
+        return chat_error(400, "Введите сообщение")
+    if len(message) > CHAT_MESSAGE_MAX_LENGTH:
+        return chat_error(
+            400,
+            f"Сообщение слишком длинное — сократите его до {CHAT_MESSAGE_MAX_LENGTH} символов",
         )
 
     try:
-        chat_session_id = get_or_create_chat_session(session["user_id"])
+        if payload.chat_id is not None:
+            if get_chat(session["user_id"], payload.chat_id) is None:
+                return chat_error(404, CHAT_NOT_FOUND)
+            chat_session_id = payload.chat_id
+        else:
+            chat_session_id = get_or_create_chat_session(session["user_id"])
+
+        # Редактирование / «Повторить»: убираем старый вопрос и всё после него.
+        if payload.replace_from is not None and not truncate_chat_from(
+            chat_session_id, payload.replace_from
+        ):
+            return chat_error(404, "Сообщение не найдено")
+
         langflow_session_id = f"chat-{chat_session_id}"
-        save_chat_message(chat_session_id, "user", message)
-    except psycopg2.OperationalError:
-        return JSONResponse(
-            status_code=503,
-            content={"status": "error", "message": "Не удалось сохранить сообщение в PostgreSQL"},
-        )
-
-    bot_reply = await get_ai_response(message, session["user_id"], langflow_session_id)
+        user_message = save_chat_message(chat_session_id, "user", message)
+    except psycopg2.Error:
+        return chat_error(503, "Не удалось сохранить сообщение в PostgreSQL")
 
     try:
-        save_chat_message(chat_session_id, "ai", bot_reply)
-    except psycopg2.OperationalError:
-        return JSONResponse(
-            status_code=503,
-            content={"status": "error", "message": "Ответ получен, но не удалось сохранить его в PostgreSQL"},
+        bot_reply, disconnected = await await_unless_disconnected(
+            request, get_ai_response(message, session["user_id"], langflow_session_id)
+        )
+        if disconnected:
+            # Клиент ушёл — ответ никому не нужен. Вопрос остаётся в истории.
+            return chat_error(499, "Запрос остановлен", chat_id=chat_session_id)
+    except HTTPException as exc:
+        # Вопрос уже сохранён: отдаём его id, чтобы клиент мог предложить «Повторить».
+        return chat_error(
+            exc.status_code,
+            str(exc.detail),
+            detail=str(exc.detail),
+            chat_id=chat_session_id,
+            message_id=user_message["id"],
         )
 
-    return JSONResponse(content={"response": bot_reply})
+    try:
+        bot_message = save_chat_message(chat_session_id, "ai", bot_reply)
+        chat_info = get_chat(session["user_id"], chat_session_id)
+    except psycopg2.Error:
+        return chat_error(
+            503,
+            "Ответ получен, но не удалось сохранить его в PostgreSQL",
+            chat_id=chat_session_id,
+            message_id=user_message["id"],
+        )
+
+    return JSONResponse(
+        content={
+            "response": bot_reply,
+            "chat": chat_info,
+            "user_message": user_message,
+            "bot_message": bot_message,
+        }
+    )
 
 
 @app.get("/teacher/queue", response_class=HTMLResponse)
