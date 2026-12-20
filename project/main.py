@@ -26,6 +26,11 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
+if __package__:
+    from .course_guard import CourseGuard
+else:
+    from course_guard import CourseGuard
+
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
@@ -123,6 +128,12 @@ def extract_langflow_response(payload: dict) -> str:
 
 
 async def get_ai_response(text: str, user_id: int, session_id: str) -> str:
+    return await CourseGuard().check(
+        text, lambda question: run_tutor(question, user_id, session_id)
+    )
+
+
+async def run_tutor(text: str, user_id: int, session_id: str) -> str:
     base_url = os.getenv("LANGFLOW_BASE_URL", "http://localhost:7860").rstrip("/")
     flow_id = os.getenv("LANGFLOW_FLOW_ID", "").strip()
     api_key = os.getenv("LANGFLOW_API_KEY", "").strip()
@@ -138,14 +149,13 @@ async def get_ai_response(text: str, user_id: int, session_id: str) -> str:
         )
 
     payload = {
-        "input_request": {
-            "input_type": "chat",
-            "input_value": text,
-            "output_type": "chat",
-            "session_id": session_id,
-            "user_id": str(user_id),
-        }
+        "input_type": "chat",
+        "input_value": text,
+        "output_type": "chat",
+        "session_id": session_id,
     }
+    if os.getenv("LANGFLOW_TUTOR_PAYLOAD", "flat") == "nested":
+        payload = {"input_request": {**payload, "user_id": str(user_id)}}
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.post(
@@ -157,7 +167,15 @@ async def get_ai_response(text: str, user_id: int, session_id: str) -> str:
                 json=payload,
             )
             response.raise_for_status()
-            return extract_langflow_response(response.json())
+            data = response.json()
+            # This output in flows/tutor-flow.json contains raw PostgreSQL search hits.
+            for flow in data.get("outputs", []):
+                if isinstance(flow, dict) and isinstance(flow.get("outputs"), list):
+                    flow["outputs"] = [
+                        item for item in flow["outputs"]
+                        if isinstance(item, dict) and item.get("component_id") != "ChatOutput-GS5pG"
+                    ]
+            return extract_langflow_response(data)
     except httpx.TimeoutException as exc:
         raise HTTPException(status_code=503, detail="Время ожидания Langflow истекло") from exc
     except httpx.HTTPStatusError as exc:
@@ -1383,9 +1401,11 @@ async def chat_status(request: Request):
 
     missing = [
         name
-        for name in ("LANGFLOW_FLOW_ID", "LANGFLOW_API_KEY")
+        for name in ("LANGFLOW_FLOW_ID", "LANGFLOW_API_KEY", "TIMEWEB_AI_API_KEY")
         if not os.getenv(name, "").strip()
     ]
+    if not CourseGuard.model():
+        missing.append("GUARDRAILS_MODEL")
     if missing:
         return JSONResponse(content={"state": "not_configured", "missing": missing})
 
@@ -1393,8 +1413,9 @@ async def chat_status(request: Request):
     try:
         async with httpx.AsyncClient(timeout=3.0) as client:
             response = await client.get(f"{base_url}/health")
-        state = "ready" if response.status_code < 500 else "offline"
-    except httpx.HTTPError:
+            ready = response.is_success and await CourseGuard.available(client)
+        state = "ready" if ready else "offline"
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, TypeError, AttributeError):
         state = "offline"
     return JSONResponse(content={"state": state, "missing": []})
 

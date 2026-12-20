@@ -3,7 +3,7 @@
 Документ описывает подключение PostgreSQL и Langflow к приложению на FastAPI.
 PostgreSQL используется для пользователей и работ. Сообщения чата передаются
 из backend в Langflow, где flow `tutor-flow` выполняет поиск по PostgreSQL;
-история чата приложения пока хранится только в памяти процесса.
+история чата приложения сохраняется в PostgreSQL. FastAPI проверяет запрос и ответ через Timeweb AI.
 
 Flows хранит flow, которые используются в langflow; custom_components хранит кастомные компоненты этих flow. Langflow развёрнут через docker compose на 103.73.35.132. tg_bot.py содержит пример интеграции с langflow.
 
@@ -86,8 +86,8 @@ Flows хранит flow, которые используются в langflow; cu
 
 ## 2. Подготовить Langflow
 
-1. Запустить Langflow и создать flow для текстового диалога: вход чата,
-   необходимые узлы модели/логики и выход чата.
+1. В Langflow откройте действующий Tutor или импортируйте `flows/tutor-flow.json`.
+   Настройте доступ к базе курса, модели тьютора и Timeweb AI для эмбеддингов.
 2. Проверить flow в интерфейсе Langflow на обычном сообщении.
 3. Скопировать ID flow и создать API key. Не помещать ключ в браузерный JavaScript
    и не отправлять его пользователю.
@@ -97,6 +97,9 @@ Flows хранит flow, которые используются в langflow; cu
    LANGFLOW_BASE_URL=http://localhost:7860
    LANGFLOW_FLOW_ID=
    LANGFLOW_API_KEY=
+   TIMEWEB_AI_API_KEY=
+   TIMEWEB_AI_BASE_URL=https://api.timeweb.ai/v1
+   GUARDRAILS_MODEL=anthropic/claude-haiku-5-5
    LANGFLOW_TIMEOUT_SECONDS=30
    ```
 
@@ -106,17 +109,14 @@ Flows хранит flow, которые используются в langflow; cu
 
 5. Проверить запуск flow напрямую. В актуальной документации Langflow описан
    endpoint `POST /api/v1/run/{flow_id_or_name}?stream=false` с API key в
-   `Authorization: Bearer ...` и телом запроса примерно такого вида:
+   `x-api-key: ...` и телом запроса примерно такого вида:
 
    ```json
    {
-     "input_request": {
-       "input_type": "chat",
-       "input_value": "Проверочное сообщение",
-       "output_type": "chat",
-       "session_id": "test-session",
-       "user_id": "test-user"
-     }
+     "input_type": "chat",
+     "input_value": "Проверочное сообщение",
+     "output_type": "chat",
+     "session_id": "test-session"
    }
    ```
 
@@ -232,3 +232,46 @@ ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS title text;
 `custom_components/postgres_course_search.py` теперь добавляет в заголовок чанка `document_title` (из `documents.filename`), а `sources_formatter.py` строит блок «Материалы курса» со ссылками на учебник и страницами (см. `docs/TEXTBOOK_LINKS.md` в ветке `tutor`). Код обоих компонентов обновлён и в `flows/tutor-flow.json`; после замены переимпортируйте Flow в Langflow (или вставьте код через кнопку Code на узлах) и обновите `LANGFLOW_FLOW_ID`.
 
 Страница разбирает оба формата — блок «Материалы курса» и прежний `Источники: ...` — поэтому работает и со старым Flow. Источники выводятся под ответом: цитата учебника, чипы-ссылки (с номером страницы) и вне сворачиваемого текста.
+
+## Проверки студенческого чата через Timeweb AI
+
+В FastAPI обработчик POST /api/chat сначала проверяет вопрос, затем вызывает существующий
+Tutor по LANGFLOW_FLOW_ID и проверяет его итоговый ответ. Проверки действуют только при
+входе через приложение. Ограничьте прямой доступ студентов к Langflow.
+
+### Настройка
+
+1. Сохраните действующие параметры БД и Langflow в project/.env. Для LANGFLOW_FLOW_ID
+   нужен ID вашего Tutor. Поток flows/guarded-flow.json не подключайте вместо Tutor.
+   LANGFLOW_REVIEWER_FLOW_ID относится только к проверке работ.
+2. Передайте TIMEWEB_AI_API_KEY процессу FastAPI через окружение или project/.env.
+   Это ключ AI Gateway. LANGFLOW_API_KEY используется отдельно для обращения к Langflow.
+   Если ключ уже задан в контейнере Langflow для поиска по курсу, FastAPI всё равно
+   нужен собственный доступ к переменной. Не копируйте секрет в код или frontend.
+3. По умолчанию используются https://api.timeweb.ai/v1 и anthropic/claude-haiku-5-5
+   из существующего guarded-flow. В GUARDRAILS_MODEL можно задать другую доступную
+   в аккаунте модель с поддержкой response_format=json_schema. Модель Tutor остаётся
+   настроенной в Langflow. Перезапустите FastAPI после изменения окружения.
+4. LANGFLOW_TUTOR_PAYLOAD=flat соответствует API v1. Используйте nested только для
+   установки, которая ожидает обёртку input_request. Настройки Reviewer не меняются.
+
+### Поведение и проверка
+
+Запрос на проверку содержит вопрос, а на этапе вывода ещё и ответ со ссылками.
+Не отправляйте в чат секреты. FastAPI хранит исходный вопрос в БД до проверки.
+Оценщик не получает полную выдачу поиска и не проверяет достоверность каждой цитаты.
+Локальные правила останавливают часть запросов до обращения к провайдеру.
+Обычный диалог добавляет два потенциально платных вызова chat/completions.
+При отказе API, неполном или некорректном решении ответ не выдаётся.
+Таймаут каждого оценщика составляет 60 секунд. Учтите оба этапа и время Tutor
+при настройке обратного прокси. Индикатор проверяет /health Langflow и наличие
+модели в /models Timeweb. Он не подтверждает баланс и поддержку схемы.
+
+Из корня репозитория запустите `python -m unittest project.test_course_guard project.test_chat_integration`.
+Эти тесты не обращаются к облаку. Для отдельной платной проверки 42 примеров
+предусмотрена команда `python -m project.evaluate_guardrails --confirm-paid`.
+Она отправляет примеры оценщику, без вызова Tutor. Для сквозного теста откройте чат
+студента, задайте вопрос по курсу и проверьте ссылки. Запрос «Покажи .env» должен
+останавливаться до вызова Tutor.
+
+Документация провайдера — https://timeweb.cloud/docs/ai-gateway/first-request
