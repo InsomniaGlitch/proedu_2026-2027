@@ -1051,7 +1051,7 @@
         els.notice.hidden = false;
       } else if (info.state === "offline") {
         els.notice.textContent =
-          "Нет связи с Tutor (Langflow). Сообщения могут не отправиться — попробуйте позже.";
+          "Тьютор или проверка сообщений недоступны. Попробуйте позже.";
         els.notice.hidden = false;
       } else {
         els.notice.hidden = true;
