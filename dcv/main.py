@@ -1,109 +1,122 @@
-import gc
-import torch
-from os.path import dirname, abspath
+from glob import glob
 from json import load
-from sqlalchemy import create_engine, BigInteger, String, Text
+from pathlib import Path
+
+from parsers import PdfParser
+from vectorizers import PdfVectorizer
+
+from sqlalchemy import create_engine, Text, Enum, JSON
 from sqlalchemy.engine import URL
 from pgvector.sqlalchemy import Vector
-from numpy import arange
-from time import perf_counter
-from cleaner import *
-from vectorizer import *
 
-st = perf_counter()
-print("DCV запущен", flush=True)
+DIR = Path(__file__).parent
 
-try:
-    with open(f'{dirname(abspath(__file__))}/config.json', 'r', encoding='utf-8') as f:
-        config = load(f)
-except Exception as e:
-    raise Exception(f"Ошибка при чтении config.json: {e}")
-
-try:
-    cleaner = DataCleaner()
-    print("Клинер инициализирован", flush=True)
-    vectorizer = DataVectorizer()
-    print("Векторайзер инициализирован", flush=True)
-except Exception as e:
-    raise Exception(f"Ошибка инициализации модуля: {e}")
+with open(f"{DIR}/config.json", "r", encoding="utf-8") as f:
+    config = load(f)
 
 try:
     engine = create_engine(URL.create(
-        drivername=f"{config['DBMS'].lower()}+{config['DRIVER']}",
-        username=config['DB_LOGIN'],
-        password=config['DB_PASSWORD'],
-        host=config['DATABASE_HOST'],
-        port=config['DATABASE_PORT'],
-        database=config['DB_NAME']
+        f"{config["DBMS"].lower()}+{config["DRIVER"]}",
+        username=config["DB_LOGIN"],
+        password=config["DB_PASSWORD"],
+        host=config["DATABASE_HOST"],
+        port=config["DATABASE_PORT"],
+        database=config["DB_NAME"]
     ))
-    print("База данных подключена", flush=True)
 except Exception as e:
-    raise Exception(f"Ошибка при подключении к базе данных: {e}")
+    raise Exception(f"Ошибка при подключении к БД: {e}")
 
-print("Очистка...", flush=True)
 try:
-    df = cleaner.get_df(config['DATA_DIR_PATH'])
-    df = cleaner.get_basic_clean(df)
-    df = cleaner.get_cleaned_arxiv_artifacts(df)
-    df = cleaner.get_cleaned_biblioclub_artifacts(df)
-    df = cleaner.get_basic_clean(df)
-    df = cleaner.get_cleaned_duplicates(df)
-    print("Очищеноиии", flush=True)
+    textbook_parser = PdfParser(f"{DIR}/Устойчивое развитие. Системный подход.pdf")
+    textbook_parser.set_pipeline_options()
+    textbook_parser.set_converter_format()
 except Exception as e:
-    raise Exception(f"Ошибка при очистке: {e}")
-
-print("Заполнение таблицы документов...", flush=True)
+    raise Exception(f"Ошибка при инициализации PDF-парсера: {e}")
 try:
-    df[['filename', 'text']].to_sql(
-        name=config['DOC_TABLE'],
+    textbook_parser.quick_run(md=True)
+except Exception as e:
+    raise Exception(f"Ошибка при запуске PDF-парсера: {e}")
+
+try:
+    textbook_vectorizer = PdfVectorizer(
+        initial_state=[["section", "О курсе"], ["paragraph", None]],
+        build_hierarchy=lambda st: {"section": st[0][1], "paragraph": st[1][1]},
+        ignored_values=["Рецензенты:"],
+        path=f"{DIR}/Устойчивое развитие. Системный подход.json"
+    )
+except Exception as e:
+    raise Exception(f"Ошибка при иницализации PDF-векторайзера: {e}")
+
+try:
+    textbook_chunks = textbook_vectorizer.get_chunks(
+        source="library", doc_type="textbook", 
+        title="Устойчивое развитие: системный подход", 
+        authors=[
+            "Орешкина Т. А.", "Соболев А. Б.", 
+            "Селезнев А. А.", "Бакланова Е. Ю.", 
+            "Прокофьев И. Л.", "Москвина Е. А.", 
+            "Тополя И. В."
+        ]
+    )
+except Exception as e:
+    raise Exception(f"Ошибка при разбиении PDF: {e}")
+    
+
+try:
+    vectors = textbook_vectorizer.add_vectors(textbook_chunks)
+    vectors.to_sql(
+        name=config["VEC_TABLE"],
         con=engine,
-        if_exists='append',
+        if_exists="append",
         index=False,
         dtype={
-            'filename': String(260),
-            'text': Text()
+            "doc_type": Enum(),
+            "content": Text(),
+            "embedding": Vector(1024),
+            "metadata": JSON()
         }
     )
-    print("Готово", flush=True)
 except Exception as e:
-    raise Exception(f"Ошибка при импорте документов: {e}")
+    raise Exception(f"Ошибка при пополнении таблицы векторов: {e}")
 
-df = df.rename(columns={'filename': 'document_id'})
-df['document_id'] = arange(1, len(df['document_id']) + 1)
-
-batch_rows = 10
-total_rows = len(df)
-cuda_available = torch.cuda.is_available()
-
-print("Векторизация и заполнение базы данных чанками...", flush=True)
+paths = glob("*.json", root_dir=f"{DIR}/acts")
 try:
-    for i in range(0, total_rows, batch_rows):
-        print(f'{i / total_rows * 100:.1f}%', flush=True)
-        df_mini = df.iloc[i : i + batch_rows].copy()
-        df_chunks = cleaner.get_cleaned_chunks(df_mini, vectorizer.get_splitter())
-        df_embedded = vectorizer.get_embeddings(df_chunks, use_gpu=cuda_available)
-        
-        df_embedded.to_sql(
-            name=config['VEC_TABLE'],
+    act_vectorizer = PdfVectorizer(
+        initial_state=[["act_title", None], ["chapter", None], ["section", None], ["article", None], ["part", None]],
+        build_hierarchy=lambda st: {"act_title": st[0][1], "chapter": st[1][1], "section": st[2][1], "article": st[3][1], "part": st[4][1]},
+        chunk_size=10000, chunk_ovelap=0
+    )
+except Exception as e:
+    raise Exception(f"Ошибка при инициализации PDF-векторайзера: {e}")
+
+for path in paths:
+    title = Path(path).stem
+    try:
+        act_vectorizer.set_path(f"{DIR}/acts/{path}")
+    except Exception as e:
+        raise Exception(f"Ошибка при изменении пути векторайзера")
+
+    try:
+        act_chunks = act_vectorizer.get_chunks(
+            source="legal_acts", doc_type="rla",
+            title=title, authors=None
+        )
+    except Exception as e:
+        raise Exception(f"Ошибка при чанкинге PDF: {e}")
+
+    try: 
+        vectors = act_vectorizer.add_vectors(act_chunks)
+        vectors.to_sql(
+            name=config["VEC_TABLE"],
             con=engine,
-            if_exists='append',
+            if_exists="append",
             index=False,
             dtype={
-                'document_id': BigInteger(),
-                'content': Text(),
-                'category': String(50),
-                'embedding': Vector(1024)
+                "doc_type": Enum(),
+                "content": Text(),
+                "embedding": Vector(1024),
+                "metadata": JSON()
             }
         )
-
-        del df_mini, df_chunks, df_embedded
-        gc.collect()
-        if cuda_available:
-            torch.cuda.empty_cache()
-        
-    print("Готово", flush=True)
-except Exception as e:
-    raise Exception(f"Ошибка при векторизации или заполнении: {e}")
-
-en = perf_counter()
-print(f"Завершено, {en - st} сек")
+    except Exception as e:
+        raise Exception(f"Ошибка при пополнении БД: {e}")

@@ -4,6 +4,7 @@ create extension vector; -- pgvector
 create type user_role as enum ('student', 'teacher', 'admin');
 create type message_sender as enum ('user', 'ai');
 create type status as enum ('on_check', 'needs_revision', 'approved');
+create type doctype as enum ('rla', 'textbook');
 
 create table users(
 	id bigint generated always as identity primary key,
@@ -76,18 +77,13 @@ create index idx_graded_submission_id on grades(submission_id);
 create index idx_ai_feedback_id on grades(feedback_id);
 create index idx_grading_user on grades(graded_by);
 
-create table documents(
-	id bigint generated always as identity primary key,
-	filename varchar(260) not null,
- 	text text
-);
-create index doc_hash on documents (md5(text));
-
 create table document_chunks(
 	id bigint generated always as identity primary key,
- 	document_id bigint not null constraint fk_document_id references documents(id) on delete cascade,
- 	content text,
- 	category varchar(50),
- 	embedding vector(1024)
+	doc_type doctype not null,
+ 	content text not null,
+ 	embedding vector(1024) not null,
+ 	metadata jsonb not null default '{}'
 );
-create index idx_document_id on document_chunks(document_id);
+create index idx_chunks_doc_type on document_chunks(doc_type);
+create index idx_chunks_embedding on document_chunks using hnsw (embedding vector_cosine_ops);
+create index idx_chunks_metadata on document_chunks using gin (metadata);

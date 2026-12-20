@@ -17,5 +17,6 @@ __pycache__/
 Thumbs.db
 
 # Личные настройки и конфигурации
-.venv/
 *.local
+./.tmp.drivedownload/
+./.tmp.driveupload/

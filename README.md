@@ -6,6 +6,4 @@
 
 ## Инструменты
 
-- [Телеграм бот](./tgbot/README.md)
-- [Парсер](./parser/README.md)
 - [DCV](./dcv/README.md)

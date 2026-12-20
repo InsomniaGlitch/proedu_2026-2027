@@ -1,0 +1,10 @@
+docling
+numpy
+pandas
+pgvector
+psycopg
+sentence-transformers
+SQLAlchemy
+torch
+torchaudio
+torchvision
