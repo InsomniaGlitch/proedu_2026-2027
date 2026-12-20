@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Чат с Tutor</title>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/dashboard.css">
+</head>
+<body>
+  <div class="app-layout">
+    <aside class="sidebar">
+      <div class="logo-area">
+        <svg viewBox="0 0 24 24" width="42" height="42" fill="#1d4ed8">
+          <path d="M12 3L1 9L5 11.18V17.18L12 21L19 17.18V11.18L21 10.09V17H23V9L12 3ZM18.82 9L12 12.72L5.18 9L12 5.28L18.82 9ZM17 15.99L12 18.72L7 15.99V12.27L12 15L17 12.27V15.99Z"/>
+        </svg>
+      </div>
+      <nav class="nav-menu">
+        <a href="/dashboard" class="nav-item">
+          <span class="icon">🏠</span> Главная
+        </a>
+        <a href="/chat" class="nav-item active" aria-current="page">
+          <span class="icon">💬</span> Чат с Tutor
+        </a>
+        <a href="/submissions" class="nav-item">
+          <span class="icon">📄</span> Загрузка работы
+        </a>
+      </nav>
+      <div class="nav-bottom">
+        <a href="/login" onclick="logout(event)" class="nav-item">
+          <span class="icon">🚪</span> Выйти
+        </a>
+      </div>
+    </aside>
+
+    <main class="main-content chat-main">
+      <header class="content-header chat-header">
+        <div>
+          <h1>Чат с Tutor</h1>
+          <p class="role-label">Здравствуйте, {{ username }}! Задайте вопрос помощнику.</p>
+        </div>
+        <div class="chat-header-tools">
+          <button id="chat-list-toggle" class="chat-tool-btn chat-list-toggle" type="button" aria-controls="chat-list-panel" aria-expanded="false">
+            <span aria-hidden="true">☰</span> Чаты
+          </button>
+          <span id="chat-service-badge" class="chat-badge is-checking" role="status" aria-live="polite">
+            <span class="chat-badge-dot" aria-hidden="true"></span>
+            <span id="chat-service-label">Проверка…</span>
+          </span>
+        </div>
+      </header>
+
+      <div id="chat-layout" class="chat-layout">
+        <aside id="chat-list-panel" class="chat-list" aria-label="Список чатов">
+          <div class="chat-list-head">
+            <button id="chat-new" class="btn btn-blue chat-new" type="button">＋ Новый чат</button>
+            <button id="chat-list-collapse" class="chat-tool-btn chat-list-collapse" type="button" title="Свернуть список чатов" aria-label="Свернуть список чатов">«</button>
+          </div>
+          <ul id="chat-list" class="chat-list-items"></ul>
+        </aside>
+        <div id="chat-backdrop" class="chat-backdrop" hidden></div>
+
+        <section class="chat-panel" aria-label="Чат с демо-помощником">
+          <div class="chat-panel-head">
+            <button id="chat-list-expand" class="chat-tool-btn chat-list-expand" type="button" title="Показать список чатов" aria-label="Показать список чатов" hidden>»</button>
+            <h2 id="chat-title" class="chat-title">Новый чат</h2>
+          </div>
+
+          <div class="chat-scroll-wrap">
+            <div id="chat-messages" class="chat-messages" role="log" aria-live="polite" aria-relevant="additions">
+              <noscript>
+                <div class="chat-message bot-message"><p>Для работы чата нужен включённый JavaScript.</p></div>
+              </noscript>
+            </div>
+            <button id="chat-jump" class="chat-jump" type="button" aria-label="К последнему сообщению" title="К последнему сообщению" hidden>↓</button>
+          </div>
+
+          <div id="chat-service-notice" class="chat-service-notice" role="status" hidden></div>
+
+          <form id="chat-form" class="chat-form">
+            <label class="visually-hidden" for="chat-input">Ваше сообщение</label>
+            <textarea id="chat-input" name="message" rows="1" placeholder="Напишите сообщение…" autocomplete="off" required></textarea>
+            <button id="chat-submit" class="btn btn-blue" type="submit">Отправить</button>
+            <button id="chat-stop" class="btn chat-stop" type="button" hidden>■ Остановить</button>
+          </form>
+          <div class="chat-hint-row">
+            <p>Tutor может ошибаться — проверяйте важное по материалам курса. Он не выполняет задания за вас и не ставит оценки.</p>
+            <span id="chat-counter" class="chat-counter" aria-live="polite"></span>
+          </div>
+          <p id="chat-status" class="chat-status" role="status" aria-live="polite"></p>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div id="chat-confirm" class="chat-modal" role="dialog" aria-modal="true" aria-labelledby="chat-confirm-title" aria-describedby="chat-confirm-text" hidden>
+    <div class="chat-modal-card">
+      <h2 id="chat-confirm-title">Удалить чат?</h2>
+      <p id="chat-confirm-text"></p>
+      <div class="chat-modal-actions">
+        <button id="chat-confirm-cancel" class="btn chat-btn-secondary" type="button">Отмена</button>
+        <button id="chat-confirm-ok" class="btn chat-btn-danger" type="button">Удалить</button>
+      </div>
+    </div>
+  </div>
+  <div id="chat-toast" class="chat-toast" role="status" aria-live="polite" hidden></div>
+
+  <script id="chat-bootstrap" type="application/json">{{ bootstrap | tojson }}</script>
+  <script>
+    function logout(event) {
+      event.preventDefault();
+      fetch("/api/logout").then(() => window.location.href = "/login");
+    }
+  </script>
+  <script src="/static/chat_utils.js"></script>
+  <script src="/static/chat_markdown.js"></script>
+  <script src="/static/chat.js"></script>
+</body>
+</html>

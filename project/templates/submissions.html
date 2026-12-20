@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Мои работы</title>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/dashboard.css">
+</head>
+<body>
+  <div class="app-layout">
+    <aside class="sidebar">
+      <div class="logo-area">
+        <svg viewBox="0 0 24 24" width="42" height="42" fill="#1d4ed8">
+          <path d="M12 3L1 9L5 11.18V17.18L12 21L19 17.18V11.18L21 10.09V17H23V9L12 3ZM18.82 9L12 12.72L5.18 9L12 5.28L18.82 9ZM17 15.99L12 18.72L7 15.99V12.27L12 15L17 12.27V15.99Z"/>
+        </svg>
+      </div>
+      <nav class="nav-menu">
+        <a href="/dashboard" class="nav-item">
+          <span class="icon">🏠</span> Главная
+        </a>
+        <a href="/chat" class="nav-item">
+          <span class="icon">💬</span> Чат с Tutor
+        </a>
+        <a href="/submissions" class="nav-item active">
+          <span class="icon">📄</span> Загрузка работы
+        </a>
+      </nav>
+      <div class="nav-bottom">
+        <a href="/login" onclick="logout(event)" class="nav-item">
+          <span class="icon">🚪</span> Выйти
+        </a>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="content-header">
+        <h1>Мои работы</h1>
+        <p class="role-label">Здравствуйте, {{ username }}!</p>
+      </header>
+
+      <section class="submissions-panel" aria-labelledby="history-heading">
+        <div class="submissions-heading">
+          <h2 id="history-heading">История работ</h2>
+          <a class="btn btn-green submissions-upload-link" href="#upload-heading">Загрузить новую работу</a>
+        </div>
+        {% if submissions %}
+          <table class="submissions-table">
+            <thead>
+              <tr>
+                <th scope="col">Дата</th>
+                <th scope="col">Название файла</th>
+                <th scope="col">Статус</th>
+                <th scope="col">Результат проверки</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for submission in submissions %}
+              <tr>
+                <td>{{ submission.date }}</td>
+                <td>{{ submission.filename }}</td>
+                <td>{{ submission.status }}</td>
+                <td class="feedback-cell">
+                  {% set view = submission.feedback_view %}
+                  {% if not view %}
+                    —
+                  {% elif view.kind == "reviewer" %}
+                    <div class="fb-summary">
+                      <span class="fb-label">ИИ-проверка</span>
+			{% if view.points is defined and view.points is not none %}
+                        <span class="fb-chip fb-chip-score">Предварительно {{ view.points }} из {{ view.max_points }}</span>
+                      {% endif %}
+                      <span class="fb-chip fb-chip-ok" title="Раскрыто полностью">✓ {{ view.counts.ok }}</span>
+                      <span class="fb-chip fb-chip-revision" title="Раскрыто частично">◐ {{ view.counts.revision }}</span>
+                      <span class="fb-chip fb-chip-no" title="Не раскрыто">✕ {{ view.counts.no }}</span>
+                    </div>
+                    {% if view.intro %}<p class="fb-intro">{{ view.intro }}</p>{% endif %}
+		    {% if view.score_note %}<p class="fb-intro">{{ view.score_note }}</p>{% endif %}
+                    <details class="fb-details">
+                      <summary>Показать разбор по блокам</summary>
+                      <ul class="fb-sections">
+                        {% for section in view.sections %}
+                          <li class="fb-section fb-section-{{ section.verdict_class }}">
+                            <div class="fb-section-head">
+                              <span class="fb-section-title">{{ section.title }}</span>
+			      {% if section.points is defined and section.points is not none %}
+                                <span class="fb-chip fb-chip-score">{{ section.points }} из {{ section.max_points }}</span>
+                              {% endif %}
+                              <span class="verdict-status verdict-{{ section.verdict_class }}">{{ section.verdict }}</span>
+                            </div>
+                            {% if section.remark %}<p>{{ section.remark }}</p>{% endif %}
+                            {% if section.recommendation %}
+                              <p class="fb-recommendation"><b>Что улучшить:</b> {{ section.recommendation }}</p>
+                            {% endif %}
+                          </li>
+                        {% endfor %}
+                      </ul>
+                    </details>
+                    {% if view.teacher %}
+                      <p class="fb-teacher-comment"><strong>Решение преподавателя</strong> {{ view.teacher.decision }}</p>
+                      {% if view.teacher.comment %}<p class="fb-teacher-comment">{{ view.teacher.comment }}</p>{% endif %}
+                    {% endif %}
+                  {% elif view.kind == "teacher" %}
+                    <span class="verdict-status verdict-{{ view.decision_class if view.decision_class != 'none' else 'ok' }}">{{ view.decision }}</span>
+                    {% if view.comment %}<p class="fb-teacher-comment">{{ view.comment }}</p>{% endif %}
+                  {% else %}
+                    <p class="fb-teacher-comment">{{ view.text }}</p>
+                  {% endif %}
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        {% else %}
+          <p class="empty-state">Вы еще не загрузили ни одной работы. Нажмите «Загрузить работу», чтобы начать</p>
+        {% endif %}
+
+        <h2 id="upload-heading" class="submission-upload-heading">Загрузить новую работу</h2>
+        <form id="submission-form" class="submission-form">
+          <label for="submission-file">Выберите файл (PDF или DOCX)</label>
+          <input id="submission-file" name="file" type="file" accept=".pdf,.docx" required>
+          <button class="btn btn-green" type="submit">Загрузить</button>
+          <p id="submission-message" class="submission-message" role="status" aria-live="polite"></p>
+        </form>
+      </section>
+    </main>
+  </div>
+  <script>
+    function logout(event) {
+      event.preventDefault();
+      fetch("/api/logout").then(() => window.location.href = "/login");
+    }
+  </script>
+  <script src="/static/submissions.js"></script>
+</body>
+</html>
