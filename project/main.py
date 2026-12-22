@@ -1470,14 +1470,19 @@ async def chat(payload: ChatRequest, request: Request):
             return chat_error(404, "Сообщение не найдено")
 
         langflow_session_id = f"chat-{chat_session_id}"
-        user_message = save_chat_message(chat_session_id, "user", message)
+        blocked = CourseGuard.hard_check(message, "input")
+        stored = "[Сообщение скрыто фильтром безопасности]" if blocked else message
+        user_message = save_chat_message(chat_session_id, "user", stored)
     except psycopg2.Error:
         return chat_error(503, "Не удалось сохранить сообщение в PostgreSQL")
 
     try:
-        bot_reply, disconnected = await await_unless_disconnected(
-            request, get_ai_response(message, session["user_id"], langflow_session_id)
-        )
+        if blocked:
+            bot_reply, disconnected = CourseGuard.REFUSALS[blocked], False
+        else:
+            bot_reply, disconnected = await await_unless_disconnected(
+                request, get_ai_response(message, session["user_id"], langflow_session_id)
+            )
         if disconnected:
             # Клиент ушёл — ответ никому не нужен. Вопрос остаётся в истории.
             return chat_error(499, "Запрос остановлен", chat_id=chat_session_id)
