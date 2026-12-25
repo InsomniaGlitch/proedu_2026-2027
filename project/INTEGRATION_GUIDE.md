@@ -21,6 +21,7 @@ Flows хранит flow, которые используются в langflow; cu
    | `messages`      | `id`, `session_id`, `sender`, `text`, `created_at`                                           |
    | `feedbacks`     | `id`, `text`                                                                                 |
    | `grades`        | `id`, `student_id`, `submission_id`, `feedback_id`, `final_score`, `graded_by`, `created_at` |
+| `document_chunks` | `id`, `doc_type`, `content`, `embedding`, `metadata` — база знаний Tutor; приложение её не читает, из неё читает только Langflow (см. «Источники и база знаний») |
 
    Внешние ключи должны связывать `submissions.student_id` и
    `chat_sessions.user_id` с `users.id`, `messages.session_id` с
@@ -227,11 +228,27 @@ ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS title text;
 
 > Память диалога в Langflow хранится по `session_id` и при «Изменить»/«Заново» не откатывается — предыдущий обмен остаётся в контексте модели (так же было в ветке `tutor`).
 
-### Источники
+### Источники и база знаний
 
-`custom_components/postgres_course_search.py` теперь добавляет в заголовок чанка `document_title` (из `documents.filename`), а `sources_formatter.py` строит блок «Материалы курса» со ссылками на учебник и страницами (см. `docs/TEXTBOOK_LINKS.md` в ветке `tutor`). Код обоих компонентов обновлён и в `flows/tutor-flow.json`; после замены переимпортируйте Flow в Langflow (или вставьте код через кнопку Code на узлах) и обновите `LANGFLOW_FLOW_ID`.
+Tutor ищет по таблице `public.document_chunks` базы `sustainability_course_db` (ветка `database`, `database_state/setting_file.sql`):
 
-Страница разбирает оба формата — блок «Материалы курса» и прежний `Источники: ...` — поэтому работает и со старым Flow. Источники выводятся под ответом: цитата учебника, чипы-ссылки (с номером страницы) и вне сворачиваемого текста.
+| Поле        | Тип            | Содержимое                                                                                       |
+| ----------- | -------------- | ------------------------------------------------------------------------------------------------ |
+| `id`        | `bigint`       | идентификатор чанка                                                                              |
+| `doc_type`  | `doctype`      | `textbook` — учебное пособие, `rla` — нормативный правовой акт (НПА)                             |
+| `content`   | `text`         | текст чанка (учебник ≈ 2 000 символов, НПА ≈ 10 000)                                             |
+| `embedding` | `vector(1024)` | эмбеддинг `BAAI/bge-m3`, индекс HNSW по косинусному расстоянию                                   |
+| `metadata`  | `jsonb`        | `source`, `title`, `authors`, `pages` (индексы страниц PDF с нуля), `hierarchy` (раздел/параграф) |
+
+Таблиц `documents` и колонки `document_chunks.document_id` больше нет. `custom_components/postgres_course_search.py` ищет ближайшие чанки оператором `<=>` и пишет в заголовок каждого `doc_type`, `pages`, `document_title` (`metadata.title`) и `section` (параграф учебника). `document_id` в заголовке вычисляется: это наименьший `id` чанка с тем же `doc_type` и `metadata.title`. Модель по-прежнему копирует в `USED_SOURCES` пары `document_id:chunk_id`, поэтому промпт агента не менялся.
+
+`sources_formatter.py` строит блок «Материалы курса» по этим заголовкам: для учебника — ссылка на нужную страницу PDF и печатные страницы (`metadata.pages` + 1 = страница PDF, − 2 = печатная страница), для НПА — название акта без ссылки. Формат блока не изменился, `static/chat_utils.js` менять не нужно. Заголовки прежнего формата (с `document_title` без `doc_type`/`pages`) по-прежнему принимаются.
+
+Размер контекста, передаваемого агенту, ограничен 30 000 символов. Лимит меняется переменной `TUTOR_MAX_CONTEXT_CHARS` в окружении контейнера Langflow. Поиск идёт сразу по учебнику и НПА; если нужен только учебник, добавьте в `WHERE` запроса `doc_type = 'textbook'`.
+
+Код обоих компонентов хранится и в `custom_components/*.py`, и внутри `flows/tutor-flow.json`. После правки `.py` обновите flow командой `python scripts/sync_flow_components.py flows/tutor-flow.json` (проверка без записи: добавьте `--check`), затем переимпортируйте Flow в Langflow (или вставьте код через кнопку Code на узлах) и обновите `LANGFLOW_FLOW_ID`. Подробности и результаты проверок — `docs/DATABASE_UPDATE_NPA.md`.
+
+Страница чата разбирает оба формата — блок «Материалы курса» и прежний `Источники: ...` — поэтому работает и со старым Flow. Источники выводятся под ответом: цитата учебника (если он среди источников), чипы-ссылки (с номером страницы) и вне сворачиваемого текста.
 
 ## Проверки студенческого чата через Timeweb AI
 
@@ -267,8 +284,8 @@ Tutor по LANGFLOW_FLOW_ID и проверяет его итоговый отв
 при настройке обратного прокси. Индикатор проверяет /health Langflow и наличие
 модели в /models Timeweb. Он не подтверждает баланс и поддержку схемы.
 
-Из корня репозитория запустите `python -m unittest project.test_course_guard project.test_chat_integration`.
-Эти тесты не обращаются к облаку. Для отдельной платной проверки 42 примеров
+Из корня репозитория запустите `python -m unittest project.test_course_guard project.test_chat_integration project.test_tutor_rag`.
+Эти тесты не обращаются к облаку (`project.test_tutor_rag` проверяет компоненты поиска и источников на заглушках; запросы к настоящей БД выполняются, только если задана `TEST_RAG_DSN` — БД, восстановленная из `database_state/sustainability_course_db.dump`, тесты ничего не пишут). Для отдельной платной проверки 42 примеров
 предусмотрена команда `python -m project.evaluate_guardrails --confirm-paid`.
 Она отправляет примеры оценщику, без вызова Tutor. Для сквозного теста откройте чат
 студента, задайте вопрос по курсу и проверьте ссылки. Запрос «Покажи .env» должен
